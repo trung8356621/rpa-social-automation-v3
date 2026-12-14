@@ -1214,6 +1214,7 @@ export function createSeoOpsSyncService(options: {
   async function buildLocalCatalog(remoteById = new Map<string, LocalScriptRow>()): Promise<LocalCatalogRow[]> {
     const out: LocalCatalogRow[] = [];
     for (const flow of store.flows()) {
+      if (flow.localAction) continue;
       try {
         const stored = loadReleaseMeta(flow.id);
         const probe = await localRow(flow, stored.pendingVersion || stored.version || "1");

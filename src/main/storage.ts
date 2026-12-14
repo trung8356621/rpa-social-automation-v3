@@ -16,6 +16,7 @@ import type {
   InvalidStepRef,
   PathInput,
   ActionTag,
+  LocalCatalog,
 } from "../shared/contracts.js";
 import {
   formatHumanStepError,
@@ -757,6 +758,13 @@ export class Store {
       .run(key, value);
     if (!key.startsWith("seoOps")) this.changed();
   }
+  localCatalog(): LocalCatalog {
+    const catalog = this.setting("localAuthoringCatalog");
+    return catalog ? JSON.parse(catalog) : { sites: [], actions: [] };
+  }
+  saveLocalCatalog(catalog: LocalCatalog): void {
+    this.setSetting("localAuthoringCatalog", JSON.stringify(catalog));
+  }
   flow(): Flow | null {
     const id = this.setting("currentFlow");
     if (!id) return null;
@@ -791,6 +799,8 @@ export class Store {
       scriptRequestId?: string;
       resultType?: "status" | "collection";
       collectionType?: string;
+      localAction?: Flow["localAction"];
+      startUrl?: string;
       pathInputs?: PathInput[];
       urlPattern?: string;
     },
@@ -811,6 +821,8 @@ export class Store {
       ...(meta?.resultType === "collection" && meta?.collectionType
         ? { collectionType: meta.collectionType }
         : {}),
+      ...(meta?.localAction ? { localAction: meta.localAction } : {}),
+      ...(meta?.startUrl ? { startUrl: meta.startUrl } : {}),
       ...(meta?.pathInputs ? { pathInputs: meta.pathInputs } : {}),
       ...(meta?.urlPattern ? { urlPattern: meta.urlPattern } : {}),
     };

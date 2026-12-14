@@ -271,7 +271,9 @@ function Creator() {
   const [scriptSyncRows, setScriptSyncRows] = useState<ScriptSyncRow[]>([]);
   const [focusVariableId, setFocusVariableId] = useState<string>();
   const appPage = state?.appPage ?? "scenarios";
-  const authGate = resolveSeoOpsAuthGate(seoOpsSession, appPage);
+  const authGate = !isLocalAuthoringPage(appPage)
+    ? resolveSeoOpsAuthGate(seoOpsSession, appPage)
+    : { validating: false, locked: false, redirectPage: undefined };
   const seoOpsGateActive = shell && (authGate.validating || authGate.locked);
   const creatorVisible = !seoOpsGateActive && appPage === "creator";
   const activeCaseTab = tabs.find(t => t.id === activeTabId && t.kind === "test-case");
@@ -1094,8 +1096,11 @@ function Creator() {
     if (creatorVisible) updateTabs(tabsRef.current.map(tab => tab.id === activeTabId
       ? { ...tab, sessionId: state?.activeBrowserSessionId, url: browserUrl.current || undefined } : tab));
   }
+  function isLocalAuthoringPage(page: AppPage): boolean {
+    return ["scenarios", "creator", "browser-sessions", "test-lab", "test-case", "settings"].includes(page);
+  }
   function navigateApp(page: AppPage) {
-    if (shell && !canAccessAppPage(seoOpsSession, page)) return;
+    if (shell && !isLocalAuthoringPage(page) && !canAccessAppPage(seoOpsSession, page)) return;
     if (page === appPage || busy || shot || ocrLoading || workspaceLock.current || pendingNavigationRef.current) return;
     // Pages leave the editor mounted. Drafts are retained, so navigation need not discard them.
     captureActiveTab();
@@ -1167,8 +1172,11 @@ function Creator() {
     if (workspaceLock.current || pendingNavigationRef.current || busy || shot || ocrLoading) return;
     const existing = tabsRef.current.find(tab => tab.kind === "creator" && tab.flowId === id);
     if (existing?.id === activeTabId && creatorVisible && !focus) return;
+    const flow = state?.flows.find(flow => flow.id === id);
+    const site = state?.localCatalog?.sites.find(site => site.key === flow?.localAction?.siteKey);
     const tab = existing ?? { id: crypto.randomUUID(), kind: "creator" as const, flowId: id,
-      sessionId: state?.activeBrowserSessionId, url: browserUrl.current || undefined };
+      sessionId: site?.browserSessionId ?? state?.activeBrowserSessionId,
+      url: flow?.localAction ? flow.startUrl : browserUrl.current || undefined };
     workspaceLock.current = true;
     void task(async () => {
       try {
@@ -1928,13 +1936,17 @@ function Creator() {
               const activeTag = state.flow.actionTagKey
                 ? state.actionTags?.find(t => t.tag_key === state.flow?.actionTagKey)
                 : undefined;
+              const localLink = state.flow.localAction;
+              const localAction = state.localCatalog?.actions.find(action =>
+                action.siteKey === localLink?.siteKey && action.key === localLink?.key);
               const startMode = actionTagStartUrlMode(activeTag);
               const autoStart = startMode === "auto";
               return (
               <div className="creator-settings-row script-metadata-bar" aria-label="Script settings">
                 <span className="script-setting" title="Action Tag được SEO-OPS giao">
                   <span className="script-setting-label">Tag</span>
-                  {state.actionTags && state.actionTags.length > 0 ? (
+                  {localLink ? <span>{localAction?.name ?? localLink.key}</span>
+                    : state.actionTags && state.actionTags.length > 0 ? (
                     <ActionTagCombobox
                       tags={state.actionTags}
                       value={state.flow.actionTagKey}

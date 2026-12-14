@@ -23,7 +23,10 @@ const variable = obj({id:str,key:str,type:{enum:["text","file","files","integer"
 const revision = { flowId: str, revision: str };
 const tools = [
   ["creator_context", "Read the current saved Script, its Steps, variables, revision, and compact browser state.", obj({})],
-  ["creator_catalog", "Read the cached Site/Path/Action Tag relationships and local Scripts.", obj({})],
+  ["creator_catalog", "Read local Sites, Actions and Scripts, plus cached SEO-OPS Action Tags.", obj({})],
+  ["creator_save_local_site", "Create or update a Site in the local catalog.", obj({key:str,name:str,url:str,browserSessionId:str,create:bool}, ["key","name","url","create"])],
+  ["creator_save_local_action", "Create or update an Action in the local catalog.", obj({siteKey:str,key:str,name:str,capability:{enum:["automation","collection"]},create:bool})],
+  ["creator_create_local_script", "Create a Script for a local Action.", obj({siteKey:str,actionKey:str,name:str})],
   ["creator_action_schema", "Read supported Action Types and authoring input schema.", obj({})],
   ["creator_observe", "Return a compact control snapshot of the approved browser session. Does not click or return page HTML.", obj({})],
   ["creator_find", "Find controls by role, name, text, and state from the current or named snapshot.", obj({role:str,name:str,text:str,enabled:bool,visible:bool,snapshotRevision:str}, [])],
@@ -68,7 +71,8 @@ const actionResource = {
   },
 };
 const workflow = {
-  hierarchy: ["Site", "Path", "Action Tag", "Script", "Step"],
+  hierarchy: ["Site", "Action", "Script", "Step"],
+  legacyHierarchy: ["Site", "Path", "Action Tag", "Script", "Step"],
   notes: [
     "Read creator_context before editing. Reuse its Script for the next logical Step.",
     "Observe the page with creator_observe, creator_find, and creator_observe_diff before asking for an image. Request creator_observe_image only when vision is required.",
@@ -131,7 +135,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     const revision=createHash("sha256").update(JSON.stringify([flow,steps])).digest("hex");
     return {state,flow,steps,revision};
   }
-  const summary=(flow:Flow)=>({id:flow.id,name:flow.name,actionTagKey:flow.actionTagKey,urlPattern:flow.urlPattern,steps:flow.steps,variables:flow.variables??[]});
+  const summary=(flow:Flow)=>({id:flow.id,name:flow.name,localAction:flow.localAction,actionTagKey:flow.actionTagKey,urlPattern:flow.urlPattern,steps:flow.steps,variables:flow.variables??[]});
   function context() {
     const {state,flow,steps,revision}=active();
     return {page:state.appPage,script:flow?summary(flow):null,revision,
@@ -222,13 +226,31 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
       return observeCall(name, args);
     if (name==="creator_catalog") {
       const state=adapter.state();
-      return {scripts:state.flows.map(summary),actionTags:(state.actionTags??[]).map(tag=>({
+      return {localCatalog:state.localCatalog,scripts:state.flows.map(summary),actionTags:(state.actionTags??[]).map(tag=>({
         id:tag.id,key:tag.tag_key,siteKey:tag.site_key??tag.platform,pathKey:tag.path_key??tag.target,urlPattern:tag.url_pattern,pathInputs:tag.path_inputs,
       }))};
     }
     if (busy) throw Error("AUTHORING_BUSY: another authoring request is running.");
     busy=true;
     try {
+      const localInput = args as Record<string, string>;
+      switch (name) {
+        case "creator_save_local_site":
+          adapter.assertWritable();
+          await adapter.command({ type: "saveLocalSite", create: args.create === true,
+            site: { key: localInput.key, name: localInput.name, url: localInput.url, browserSessionId: localInput.browserSessionId } });
+          return adapter.state().localCatalog;
+        case "creator_save_local_action":
+          adapter.assertWritable();
+          await adapter.command({ type: "saveLocalAction", create: args.create === true,
+            action: { siteKey: localInput.siteKey, key: localInput.key, name: localInput.name,
+              capability: localInput.capability === "collection" ? "collection" : "automation" } });
+          return adapter.state().localCatalog;
+        case "creator_create_local_script":
+          adapter.assertWritable();
+          await adapter.command({ type: "newLocalFlow", siteKey: localInput.siteKey, actionKey: localInput.actionKey, name: localInput.name });
+          return context();
+      }
       const creating=name==="creator_create_script";
       const current=creating?null:readFlow(args);
       const assertAuthoring=()=>{
@@ -392,6 +414,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           return {runId:result?.runId,status:result?.status,recorded:!!result?.recordingPath};
         }
         case "creator_publish_registry": {
+          if (flow.localAction) throw Error("LOCAL_ACTION_REGISTRY_UNAVAILABLE");
           if (current!.state.scenarioDemos?.[flow.id]?.status!=="ready")
             throw Error("SCRIPT_DEMO_REQUIRED: review the recording and select Use as Script Demo in Creator.");
           if (flow.resultType==="collection") throw Error("COLLECTOR_PUBLISH_USE_CREATOR_UI");

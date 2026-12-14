@@ -10,6 +10,7 @@ import {
 } from "./action-tags-refresh";
 import { RecoveryHandlerRequests } from "./recovery-handler-requests";
 import { SeoOpsSyncControls, scriptVersionLabel, type SeoOpsSessionState } from "./seo-ops-panel";
+import { LocalSites } from "./local-sites";
 import { ScriptHealthPanel } from "./script-health-panel";
 
 export function formatScriptSyncLabel(syncRow?: ScriptSyncRow): "Synced" | "Sync failed" | "Not synced" {
@@ -394,7 +395,7 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
     }
   }
 
-  const unassignedFlows = flows.filter(f => !f.actionTagKey || !actionTags.some(t => t.tag_key === f.actionTagKey));
+  const unassignedFlows = flows.filter(f => !f.localAction && (!f.actionTagKey || !actionTags.some(t => t.tag_key === f.actionTagKey)));
 
   return <section className="app-page scenarios-page" aria-label="Scripts">
     <div className="scripts-top-tabs" role="tablist">
@@ -544,10 +545,12 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
       </section>
     )}
 
-    {actionTags.length === 0 && (
+    {state && invoke && onState && <LocalSites state={state} locked={disabled}
+      invoke={invoke} onState={onState} open={open} showBrowser={() => navigate?.("creator")} />}
+    {actionTags.length === 0 && !state?.localCatalog?.sites.length && (
       <div className="empty-tags-box">
         <h3 style={{ margin: "0 0 8px 0", color: "#e2e8f0" }}>Chưa có Action Tag từ SEO-OPS</h3>
-        <p style={{ margin: 0 }}>Action Tags được quản lý và định nghĩa từ SEO-OPS. Đăng nhập và đồng bộ SEO-OPS tại Settings để tải danh sách Tag và tạo Script.</p>
+        <p style={{ margin: 0 }}>Action Tags được quản lý và định nghĩa từ SEO-OPS. Đăng nhập tại Settings để tải Action Tags từ SEO-OPS.</p>
       </div>
     )}
 

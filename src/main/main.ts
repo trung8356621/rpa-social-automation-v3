@@ -561,7 +561,7 @@ async function boot() {
           const result = await handleCreatorCommand({
             sender: window.webContents, senderFrame: window.webContents.mainFrame,
           }, command);
-          if (["newFlow", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
+          if (["newFlow", "newLocalFlow", "saveLocalSite", "saveLocalAction", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
             publishDraft("state", state());
             publishDraft("authoringRevision", revision);
           }
@@ -850,6 +850,7 @@ async function boot() {
     }),
     dataPath,
     // SQLite + Script-Request gaps (so new tags appear even when /action-tags is rate-limited).
+    localCatalog: store.localCatalog(),
     actionTags: seoOpsSync.getEffectiveActionTags(),
     scriptRequests: seoOpsSync.getCachedScriptRequests(),
     activeScriptsByTag: (() => {
@@ -1708,10 +1709,14 @@ async function boot() {
         return manualSeoOpsSync(command.type, {});
       case "seoOpsSyncFlow": {
         isIdle();
+        if (store.flows().some(flow => flow.id === command.flowId && flow.localAction))
+          throw new Error("LOCAL_ACTION_REGISTRY_UNAVAILABLE");
         return manualSeoOpsSync(command.type, { flowId: command.flowId });
       }
       case "seoOpsSyncNewVersion": {
         isIdle();
+        if (store.flows().some(flow => flow.id === command.flowId && flow.localAction))
+          throw new Error("LOCAL_ACTION_REGISTRY_UNAVAILABLE");
         const res = await seoOpsSync.syncNewVersion(command.flowId);
         return { ...res, state: state() };
       }
@@ -2057,6 +2062,8 @@ async function boot() {
             const tag = store.actionTag(actionTagKey) || seoOpsSync.getEffectiveActionTags().find(t => t.tag_key === actionTagKey);
             if (tag) actionTagId = tag.id;
           }
+          if (current.localAction && (actionTagKey || actionTagId !== undefined))
+            throw new Error("LOCAL_ACTION_REGISTRY_UNAVAILABLE");
           const tagKeyChanged = actionTagKey !== undefined && actionTagKey !== current.actionTagKey;
           const tag = actionTagKey
             ? (store.actionTag(actionTagKey) || seoOpsSync.getEffectiveActionTags().find(t => t.tag_key === actionTagKey) || null)
@@ -2142,6 +2149,57 @@ async function boot() {
       }
       case "seoOpsGetScriptRequests": {
         return await seoOpsSync.fetchScriptRequests();
+      }
+      case "saveLocalSite": {
+        isIdle();
+        const catalog = store.localCatalog();
+        const { key, name, url, browserSessionId } = command.site;
+        if (!/^[a-z][a-z0-9_-]{0,63}$/.test(key) || !name.trim())
+          throw new Error("Enter a Site name and valid key.");
+        const entry = parseHttpStartUrl(url.trim());
+        if (!entry || entry.username || entry.password)
+          throw new Error("Enter an HTTP(S) URL without credentials.");
+        if (browserSessionId && !browserSessions.list().some(session => session.id === browserSessionId))
+          throw new Error("Browser session does not exist.");
+        const index = catalog.sites.findIndex(site => site.key === key);
+        if (command.create !== (index < 0)) throw new Error("Site could not be saved. Refresh the catalog.");
+        const site = { key, name: name.trim(), url: entry.href, browserSessionId };
+        if (index < 0) catalog.sites.push(site);
+        else catalog.sites[index] = site;
+        store.saveLocalCatalog(catalog);
+        return state();
+      }
+      case "saveLocalAction": {
+        isIdle();
+        const catalog = store.localCatalog();
+        const { key, name, siteKey, capability } = command.action;
+        if (!catalog.sites.some(site => site.key === siteKey)) throw new Error("Site does not exist.");
+        if (!/^[a-z][a-z0-9_-]{0,63}$/.test(key) || !name.trim()
+          || (capability !== "automation" && capability !== "collection"))
+          throw new Error("Enter an Action name, valid key and capability.");
+        const index = catalog.actions.findIndex(action => action.siteKey === siteKey && action.key === key);
+        if (command.create !== (index < 0)) throw new Error("Action could not be saved. Refresh the catalog.");
+        const action = { key, name: name.trim(), siteKey, capability };
+        if (index < 0) catalog.actions.push(action);
+        else catalog.actions[index] = action;
+        store.saveLocalCatalog(catalog);
+        return state();
+      }
+      case "newLocalFlow": {
+        isIdle();
+        if (uiPlayAllRunId) throw new Error("Wait for Play All to finish before creating a Script.");
+        const catalog = store.localCatalog();
+        const site = catalog.sites.find(site => site.key === command.siteKey);
+        const action = catalog.actions.find(action => action.siteKey === command.siteKey && action.key === command.actionKey);
+        if (!site || !action) throw new Error("Local Action does not exist.");
+        armedTest = undefined;
+        store.newFlow(command.name.trim() || action.name, browser.zoom, {
+          localAction: { siteKey: site.key, key: action.key },
+          startUrl: site.url,
+          resultType: action.capability === "collection" ? "collection" : "status",
+          collectionType: action.capability === "collection" ? action.key : undefined,
+        });
+        return state();
       }
       case "newFlow": {
         isIdle();

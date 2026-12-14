@@ -173,6 +173,22 @@ export type PathInput = {
   required: boolean;
 };
 
+export type LocalSite = {
+  key: string;
+  name: string;
+  url: string;
+  browserSessionId?: string;
+};
+
+export type LocalAction = {
+  siteKey: string;
+  key: string;
+  name: string;
+  capability: "automation" | "collection";
+};
+
+export type LocalCatalog = { sites: LocalSite[]; actions: LocalAction[] };
+
 export type ActionTag = {
   id: number;
   tag_key: string;
@@ -223,6 +239,7 @@ export type Flow = {
   steps: { id: string; version: number }[];
   actionTagId?: number;
   actionTagKey?: string;
+  localAction?: { siteKey: string; key: string };
   scriptRequestId?: string;
   resultType?: "status" | "collection";
   collectionType?: string;
@@ -399,6 +416,7 @@ export type State = {
   focused: boolean;
   visible: boolean;
   dataPath: string;
+  localCatalog?: LocalCatalog;
   actionTags?: ActionTag[];
   scriptRequests?: ScriptRequest[];
   activeScriptsByTag?: Record<string, string>;
@@ -418,6 +436,8 @@ export type SavedRunSummaryItem = {
 };
 
 export type Command =
+  | { type: "saveLocalSite"; site: LocalSite; create: boolean }
+  | { type: "saveLocalAction"; action: LocalAction; create: boolean }
   | { type: "studio"; request: V3Request }
   | { type: "recordingEvent"; token: string; event: "ready" | "chunk" | "done" | "error"; data?: string }
   | { type: "testCaseVideo"; caseId: string; runId: string }
@@ -505,6 +525,7 @@ export type Command =
   | { type: "toggleFullscreen" }
   | { type: "environment"; zoom: number }
   | { type: "newFlow"; name: string; actionTagKey?: string; actionTagId?: number }
+  | { type: "newLocalFlow"; name: string; siteKey: string; actionKey: string }
   | {
       type: "updateFlowMetadata";
       actionTagKey?: string;
