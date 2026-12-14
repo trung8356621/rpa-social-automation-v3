@@ -73,3 +73,13 @@ scratch/visual-match-lab-*.png
 scratch/collector-c11-layout-*.png
 scratch/electron-firstwindow.png
 
+
+# Runtime captures, local auth and QA state
+/scratch/
+/poc/embedded-browser-mcp/evidence/
+/tests/fixtures/*live*
+/tests/fixtures/ocr-publish-match-to-bottom-*
+*.har
+*.ndjson
+*.jsonl
+auth.json
