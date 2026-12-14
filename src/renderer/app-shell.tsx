@@ -42,6 +42,7 @@ const menus = [
   { page: "collectors", label: "Collectors", color: "#e0b35a", path: "M4 7h16M4 12h16M4 17h10M14 15l4 2-4 2v-4Z" },
   { page: "feed-item-collector", label: "Feed Visual Counter", color: "#38bdf8", path: "M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" },
   { page: "post-detail-collector", label: "Post Detail Extractor", color: "#34d399", path: "M4 4h16v16H4zM8 8h8v3H8zM8 13h5v2H8z" },
+  { page: "site-knowledge", label: "Site Knowledge", color: "#68d6a6", path: "M4 5h16v14H4zM8 9h8M8 13h5" },
   { page: "browser-sessions", label: "Browser Sessions", color: "#75b9ff", path: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" },
   { page: "visual-match-lab", label: "Visual Match Lab", color: "#c084fc", path: "M4 5h16v12H4zM8 21h8M12 17v4M8 9h2v2H8zM14 9h2v2h-2z" },
   { page: "settings", label: "Settings", color: "#a8b2c2", path: "m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" },
@@ -58,7 +59,7 @@ export function AppNavigation({ page, collapsed, locked, authLocked = false, nav
       : page;
   return <div className={`app-sidebar${collapsed ? " collapsed" : ""}`}>
     <div className="app-sidebar-heading">
-      {!collapsed && <b>RPA Social <small>V2</small></b>}
+      {!collapsed && <b>RPA Creator <small>V3</small></b>}
       <button disabled={locked} aria-label={collapsed ? "Mở rộng sidebar" : "Thu gọn sidebar"}
         title={collapsed ? "Mở rộng sidebar" : "Thu gọn sidebar"} onClick={toggle}>{collapsed ? "»" : "«"}</button>
     </div>
@@ -421,7 +422,7 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
     </div>
 
     <div className="page-heading">
-      <small>RPA Social Automation V2</small>
+      <small>RPA Creator V3</small>
       <h1>Scripts</h1>
       <p>Quản lý Script theo Action Tag. Mỗi Tag chỉ có tối đa một Script Active.</p>
     </div>

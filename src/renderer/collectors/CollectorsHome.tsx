@@ -227,7 +227,7 @@ export function CollectorsHome({ locked, navigate }: Props) {
   return (
     <section className="collectors-home" aria-label="Collectors Home">
       <div className="collectors-home-heading page-heading">
-        <small>RPA Social Automation V2 · Collector Library</small>
+        <small>RPA Creator V3 · Collector Library</small>
         <h1>Collector Library</h1>
         <p>
           Primary source for reusable Visual Parts and Collector Scripts. Existing Feed Visual Counter

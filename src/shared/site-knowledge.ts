@@ -56,6 +56,20 @@ export type DiscoveryRegion = DomDescription & {
   ancestors?: Array<{ role: string; tag: string; attributes: Record<string, string> }>;
 };
 export type Discovery = { page: string; revision: string; regions: DiscoveryRegion[]; truncated: boolean };
+export type ResearchEvent = {
+  at: string;
+  actor: "owner" | "agent";
+  kind: "discovery" | "selection" | "target" | "verification" | "step";
+  page?: string;
+  observation?: string;
+  verificationObservation?: string;
+  query?: string;
+  regions?: Array<DomDescription & { scope?: DomDescription }>;
+  version?: number;
+  flowId?: string;
+  stepId?: string;
+  name?: string;
+};
 export type SiteKnowledgeVersion = {
   siteKey: string;
   version: number;

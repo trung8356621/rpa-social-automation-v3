@@ -15,6 +15,7 @@ import { type PlayAllBeginResult } from "../shared/play-all-preflight";
 import { StepList } from "./step-list";
 import { TargetModal } from "./target-modal";
 import { UiPopover } from "./ui-popover";
+import { CollectionPlanView, DomStepEditor, RuntimeInspector, SiteKnowledgeLibrary } from "./knowledge-visibility";
 import { SiteResearch } from "./site-research";
 import { NetworkSettings } from "./network-settings";
 import { QaBridgeSettings } from "./qa-bridge-settings";
@@ -231,7 +232,7 @@ function Creator() {
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   const tabsRef = useRef<WorkspaceTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>();
-  const [creatorSidebarTab, setCreatorSidebarTab] = useState<"steps" | "tests">("steps");
+  const [creatorSidebarTab, setCreatorSidebarTab] = useState<"steps" | "tests" | "runtime">("steps");
   const tabDrafts = useRef(new Map<string, TabDraft>());
   const workspaceRestoring = useRef(false);
   const workspaceLock = useRef(false);
@@ -280,7 +281,7 @@ function Creator() {
   const creatorVisible = !seoOpsGateActive && appPage === "creator";
   const activeCaseTab = tabs.find(t => t.id === activeTabId && t.kind === "test-case");
   useEffect(() => {
-    if (["scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(appPage)) setMainPage(appPage as MainPage);
+    if (["site-knowledge", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(appPage)) setMainPage(appPage as MainPage);
   }, [appPage]);
   const [tagRefreshStatus, setTagRefreshStatus] = useState("");
   const [tagRefreshing, setTagRefreshing] = useState(false);
@@ -753,6 +754,7 @@ function Creator() {
   const selectedBase = selected && (state?.steps.find(step => step.id === selected.id && step.version === selected.version) ?? selected);
   function payload(): Payload {
     const base = selectedBase?.payload.action === action ? selectedBase.payload : undefined;
+    if (base?.dom) return base;
     if (action === "SLEEP") return { action, ...(base?.sleepMs !== undefined ? { sleepMs: base.sleepMs } : {}) };
     if (action === "SCROLL") return { action, deltaY: delta };
     if (action === "TYPE_ONLY") return { action, variableId: variableId || undefined,
@@ -1084,7 +1086,7 @@ function Creator() {
     const target: AppPage = shell && !seoOpsAuthenticatedRef.current && !isLocalAuthoringPage(page) ? "settings" : page;
     const next = await invoke<State>({ type: "appPage", page: target });
     setState(next);
-    if (["scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(target)) setMainPage(target as MainPage);
+    if (["site-knowledge", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(target)) setMainPage(target as MainPage);
     setPageError("");
     window.scrollTo({ left: 0, top: 0 });
   }
@@ -1099,7 +1101,7 @@ function Creator() {
       ? { ...tab, sessionId: state?.activeBrowserSessionId, url: browserUrl.current || undefined } : tab));
   }
   function isLocalAuthoringPage(page: AppPage): boolean {
-    return ["scenarios", "creator", "browser-sessions", "test-lab", "test-case", "settings"].includes(page);
+    return ["site-knowledge", "scenarios", "creator", "browser-sessions", "test-lab", "test-case", "settings"].includes(page);
   }
   function navigateApp(page: AppPage) {
     if (shell && !isLocalAuthoringPage(page) && !canAccessAppPage(seoOpsSession, page)) return;
@@ -1176,6 +1178,7 @@ function Creator() {
     if (existing?.id === activeTabId && creatorVisible && !focus) return;
     const flow = state?.flows.find(flow => flow.id === id);
     const site = state?.localCatalog?.sites.find(site => site.key === flow?.localAction?.siteKey);
+    setResearchSiteKey("");
     const tab = existing ?? { id: crypto.randomUUID(), kind: "creator" as const, flowId: id,
       sessionId: site?.browserSessionId ?? state?.activeBrowserSessionId,
       url: flow?.localAction ? flow.startUrl : browserUrl.current || undefined };
@@ -1863,6 +1866,9 @@ function Creator() {
         onState={setState}
         navigate={navigateApp}
         sessionControl={<SessionSelector state={state} locked={navigationLocked || stepPlayback[activeStepId]?.status === "running"} select={selectSession} />} />}
+      {shell && !seoOpsGateActive && appPage === "site-knowledge" && state && <SiteKnowledgeLibrary state={state}
+        invoke={invoke} locked={navigationLocked} onState={setState}
+        open={siteKey => { setResearchSiteKey(siteKey); navigateApp("creator"); }} />}
       {shell && !seoOpsGateActive && appPage === "browser-sessions" && <BrowserSessionsPage state={state} locked={navigationLocked}
         update={updateBrowserSessions} open={openSession} />}
       {shell && !seoOpsGateActive && appPage === "test-lab" && <TestLabPage state={state} locked={navigationLocked} update={updateWorkspace}
@@ -2370,10 +2376,11 @@ function Creator() {
             {!activeCaseTab && (researchSiteKey || state?.flow?.localAction?.siteKey) && (
               <SiteResearch key={researchSiteKey || state?.flow?.localAction?.siteKey}
                 siteKey={researchSiteKey || state!.flow!.localAction!.siteKey}
-                invoke={invoke} locked={locked} flow={state?.flow} onState={setState}/>
+                invoke={invoke} locked={locked} flow={researchSiteKey ? null : state?.flow} onState={setState} openInitially={!!researchSiteKey}/>
             )}
             {!activeCaseTab && <div className="creator-sidebar-tabs" role="tablist">
-              <button role="tab" aria-selected={creatorSidebarTab === "steps"} onClick={() => setCreatorSidebarTab("steps")}>Steps</button>
+              <button role="tab" aria-selected={creatorSidebarTab === "steps"} onClick={() => setCreatorSidebarTab("steps")}>{state?.flow?.resultType === "collection" && state.flow.localAction ? "Collection Plan" : "Steps"}</button>
+              {state?.flow?.localAction && <button role="tab" aria-selected={creatorSidebarTab === "runtime"} onClick={() => setCreatorSidebarTab("runtime")}>Runtime &amp; History</button>}
               <button role="tab" aria-selected={creatorSidebarTab === "tests"} onClick={() => setCreatorSidebarTab("tests")}>Tests</button>
             </div>}
             {!activeCaseTab && creatorSidebarTab === "tests" && state?.flow && <div className="scenario-tests-panel">
@@ -2402,7 +2409,12 @@ function Creator() {
               ))}
               {!(state.testLab?.cases ?? []).some(item => item.flowId === state.flow!.id) && <p className="hint">Chưa có Test Case cho Script này.</p>}
             </div>}
-            {(!state || activeCaseTab || creatorSidebarTab === "steps") && <>
+            {!activeCaseTab && creatorSidebarTab === "runtime" && state?.flow?.localAction && <RuntimeInspector
+              key={state.flow.id} flow={state.flow} steps={state.steps} invoke={invoke} />}
+            {!activeCaseTab && creatorSidebarTab === "steps" && state?.flow?.localAction &&
+              state.flow.resultType === "collection" && <CollectionPlanView plan={state.flow.domCollection} />}
+            {(!state || activeCaseTab || (creatorSidebarTab === "steps" &&
+              !(state.flow?.localAction && state.flow.resultType === "collection"))) && <>
             {activeCaseTab && <><b>Test Case · bản đã lưu</b>
               <p>{state?.runningTestCaseId ? "Đang chạy, vui lòng đợi." : "Đã kết thúc. Kiểm tra website hoặc mở Cấu hình Case để chạy lại."}</p>
               {!state?.runningTestCaseId && state?.testLab?.cases.find(c => c.id === activeCaseTab.caseId)?.lastResult &&
@@ -2609,7 +2621,17 @@ function Creator() {
               </button>
             </div>
           )}
-          {expanded && (
+          {expanded && selectedBase?.payload.dom && <div className="panel-body">
+            <DomStepEditor key={selectedBase.id + ":" + selectedBase.version} step={selectedBase} flow={state?.flow}
+              locked={locked} save={async (name, payload) => {
+                const next = await invoke<State>({ type: "saveStep", id: selectedBase.id, name, payload });
+                setState(next);
+                const pin = next.flow?.steps.find(step => step.id === selectedBase.id);
+                const saved = next.steps.find(step => step.id === pin?.id && step.version === pin?.version);
+                if (saved) await loadStep(saved, false);
+              }} />
+          </div>}
+          {expanded && !selectedBase?.payload.dom && (
             <div className="panel-body">
               {shell && <div className="editor-task-summary">
                 <h2>{name && name !== action ? name : target?.ocr?.text || name || "Step mới"}</h2>

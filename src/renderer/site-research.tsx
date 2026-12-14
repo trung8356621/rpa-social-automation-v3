@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Command, Flow, State } from "../shared/contracts";
 import type { Discovery, DiscoveryRegion, DomCollectionPlan, DomCollectionResult, DomLocator, SiteKnowledgeVersion } from "../shared/site-knowledge";
 
-type Props = { siteKey: string; invoke: <T>(command: Command) => Promise<T>; locked: boolean; flow?: Flow | null; onState: (state: State) => void };
+import { KnowledgeVersions } from "./knowledge-visibility";
 
-export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) {
-  const [expanded, setExpanded] = useState(false);
+type Props = { siteKey: string; invoke: <T>(command: Command) => Promise<T>; locked: boolean; openInitially?: boolean; flow?: Flow | null; onState: (state: State) => void };
+
+export function SiteResearch({ siteKey, invoke, locked, flow, onState, openInitially = false }: Props) {
+  const [expanded, setExpanded] = useState(openInitially);
   const [edit, setEdit] = useState(false);
   const [query, setQuery] = useState("");
   const [snapshot, setSnapshot] = useState<Discovery>();
@@ -16,23 +18,40 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
   const [error, setError] = useState("");
   const [target, setTarget] = useState<DomLocator>();
   const [verification, setVerification] = useState<DomLocator>();
+  const [targetObservation, setTargetObservation] = useState<string>();
+  const [verificationObservation, setVerificationObservation] = useState<string>();
   const [action, setAction] = useState<"CLICK_TARGET" | "CLICK_AND_TYPE" | "WAIT_VERIFY">("CLICK_TARGET");
   const [message, setMessage] = useState("");
   const [collection, setCollection] = useState<DomCollectionResult>();
   const disabled = locked || busy;
   const authoring = flow?.localAction?.siteKey === siteKey;
   const version = history.at(-1);
+  const groups = new Map<string, DiscoveryRegion[]>();
+  for (const region of snapshot?.regions ?? []) {
+    const scope = region.scope ? [region.scope.name, region.scope.role].filter(Boolean).join(" · ") : "Page";
+    if (!groups.has(scope)) groups.set(scope, []);
+    groups.get(scope)!.push(region);
+  }
+
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    invoke<SiteKnowledgeVersion[]>({ type: "readSiteKnowledge", siteKey })
+      .then(versions => { if (active) setHistory(versions); })
+      .catch(error => { if (active) setError(String(error)); });
+    return () => { active = false; };
+  }, [expanded, siteKey, invoke]);
 
   async function capture(ref: string, purpose: "target" | "verification") {
     if (!snapshot) return;
     const { page, region } = await invoke<{ page: string; region: DiscoveryRegion }>({
-      type: "inspectSiteDom", siteKey, revision: snapshot.revision, ref, highlight: true,
+      type: "inspectSiteDom", siteKey, revision: snapshot.revision, ref, highlight: true, purpose,
     });
     const testId = region.attributes["data-testid"];
     const locator: DomLocator = { page, role: region.role, name: region.name, scope: region.scope,
       ...(testId ? { attribute: { name: "data-testid", value: testId } } : {}) };
-    if (purpose === "target") setTarget(locator);
-    else setVerification(locator);
+    if (purpose === "target") { setTarget(locator); setTargetObservation(snapshot.revision); }
+    else { setVerification(locator); setVerificationObservation(snapshot.revision); }
   }
 
   async function run(operation: () => Promise<void>) {
@@ -58,7 +77,7 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
   return <section className="site-knowledge">
     <button type="button" aria-pressed={expanded} onClick={() => {
       setExpanded(!expanded);
-      if (!expanded) void run(async () => setHistory(await invoke<SiteKnowledgeVersion[]>({ type: "readSiteKnowledge", siteKey })));
+      setError("");
     }}>Site Knowledge</button>
     {expanded && <>
     <form onSubmit={event => { event.preventDefault(); discover(); }}>
@@ -68,7 +87,10 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
     {snapshot && <>
       {snapshot.truncated && <p>Showing a bounded snapshot.</p>}
       {snapshot.regions.length === 0 && <p>No matching visible regions.</p>}
-      <ul>{snapshot.regions.map(region => <li key={region.ref}>
+      <h3>Discovered regions</h3>
+      {[...groups].map(([scope, regions]) => <section key={scope} className="discovery-group">
+      <h4>{scope}</h4>
+      <ul>{regions.map(region => <li key={region.ref}>
         <label><input type="checkbox" disabled={disabled} checked={refs.includes(region.ref)}
           onChange={event => setRefs(event.target.checked ? [...refs, region.ref] : refs.filter(ref => ref !== region.ref))} />
           {region.name || region.role}</label>
@@ -84,7 +106,7 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
             disabled={disabled} onClick={() => void run(() => capture(region.ref, "verification"))}>Verify with this</button>
         </>}
         <button type="button" disabled={disabled} onClick={() => discover({ revision: snapshot.revision, ref: region.ref })}>Inspect inside</button>
-      </li>)}</ul>
+      </li>)}</ul></section>)}
       {focused?.ancestors && <section aria-label="DOM structure">
         <p>Selected tag: {focused.attributes.tag}</p>
         <ul>{focused.ancestors.map(({ tag, role, attributes }, index) => <li key={index}>
@@ -153,7 +175,7 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
             const values = { ...flow.defaultPattern?.values, [variable.id]: value };
             await invoke<State>({ type: "variables", variables, values, placeholders: flow.placeholders });
           }
-          onState(await invoke<State>({ type: "saveStep", name, payload: {
+          onState(await invoke<State>({ type: "saveStep", name, research: { targetObservation, verificationObservation }, payload: {
             action, variableId: action === "CLICK_AND_TYPE" ? variable?.id : undefined,
             dom: { target, verify: { locator: verification }, verifyVariableId: variable?.id,
               knowledgeVersion: version.version, knowledgeDigest: version.digest },
@@ -180,11 +202,8 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState }: Props) 
       })}>Save Runtime DOM Map</button>
     </div>}
     {message && <p role="status">{message}</p>}
-    {history.length > 0 && <details><summary>History ({history.length})</summary>
-      {history.slice().reverse().map(version => <details key={version.version}>
-        <summary>Version {version.version} · {new Date(version.createdAt).toLocaleString()} · {version.actor}</summary>
-        <ul>{version.regions.map((region, index) => <li key={index}>{region.name || region.role}</li>)}</ul>
-      </details>)}
+    {history.length > 0 && <details><summary>Confirmed Global DOM Map ({history.length})</summary>
+      <KnowledgeVersions versions={history} />
     </details>}
     {error && <p role="alert">{error}</p>}
     </>}

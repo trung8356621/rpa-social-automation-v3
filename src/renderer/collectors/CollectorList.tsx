@@ -28,7 +28,7 @@ export function CollectorList({ collectors, locked, onCreate, onOpen, onTest, on
   return (
     <>
       <div className="page-heading">
-        <small>RPA Social Automation V2 · Prototype</small>
+        <small>RPA Creator V3 · Prototype</small>
         <h1>Collectors</h1>
         <p>
           Interactive UI prototype (mock data + localStorage only). Not included in Script Full Backup.

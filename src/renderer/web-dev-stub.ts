@@ -207,5 +207,5 @@ export function installWebCreatorStub(): void {
     return;
   }
   document.body.dataset.webDev = "true";
-  document.title = "RPA Creator V2 · Web Dev";
+  document.title = "RPA Creator V3 · Web Dev";
 }

@@ -20,7 +20,7 @@ import type {
 } from "./post-detail-collector/types.js";
 export type { ScriptReleaseManifest } from "./script-release.js";
 export type Rect = { x: number; y: number; width: number; height: number };
-export type MainPage = "scenarios" | "browser-sessions" | "test-lab" | "visual-match-lab" | "settings" | "variations" | "widget-registry" | "workflows" | "builds-releases" | "collectors" | "collector-test-lab" | "feed-item-collector" | "post-detail-collector" | "collector-script-workspace";
+export type MainPage = "site-knowledge" | "scenarios" | "browser-sessions" | "test-lab" | "visual-match-lab" | "settings" | "variations" | "widget-registry" | "workflows" | "builds-releases" | "collectors" | "collector-test-lab" | "feed-item-collector" | "post-detail-collector" | "collector-script-workspace";
 export type AppPage = MainPage | "creator" | "test-case" | "studio-run";
 export type VariableValues = Record<string, string | string[] | number>;
 export type CaseRunStatus = "RUNNING" | "PASS" | "BLOCKED" | "SKIPPED" | "ERROR" | "ACTION_SENT";
@@ -440,9 +440,12 @@ export type SavedRunSummaryItem = {
 };
 
 export type Command =
-  | { type: "discoverSiteDom"; siteKey: string; text?: string; scope?: { revision: string; ref: string } }
-  | { type: "inspectSiteDom"; siteKey: string; revision: string; ref: string; highlight?: boolean }
+  | { type: "discoverSiteDom"; siteKey: string; actor?: "agent"; text?: string; scope?: { revision: string; ref: string } }
+  | { type: "inspectSiteDom"; siteKey: string; purpose?: "target" | "verification"; actor?: "agent"; revision: string; ref: string; highlight?: boolean }
   | { type: "readSiteKnowledge"; siteKey: string }
+  | { type: "readSiteResearch"; siteKey: string }
+  | { type: "readRuntimeVersions"; flowId: string }
+  | { type: "readDomStepRuns"; flowId: string }
   | { type: "localRuntimePackage"; flowId: string; save?: boolean }
   | { type: "localRunHistory"; flowId: string }
   | { type: "readLocalCollection"; flowId: string }
@@ -564,7 +567,7 @@ export type Command =
   | { type: "pickUploadFiles" }
   | { type: "validateUploadFiles"; files?: unknown; unresolved?: boolean }
   | { type: "crop"; captureId: string; roi: Rect }
-  | { type: "saveStep"; id?: string; name: string; payload: Payload }
+  | { type: "saveStep"; actor?: "agent"; research?: { targetObservation?: string; verificationObservation?: string }; id?: string; name: string; payload: Payload }
   | {
       type: "deleteFlowStep";
       stepId: string;

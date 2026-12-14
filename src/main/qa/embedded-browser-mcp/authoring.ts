@@ -37,6 +37,7 @@ const tools = [
   ["creator_restore_local_runtime", "Restore the saved Script step pins for a local Runtime DOM Map version.", obj({...revision,version:num})],
   ["creator_local_run_history", "Read recent local Test Lab runs and Runtime DOM Map identities.", obj({flowId:str})],
   ["creator_local_runtime", "Build or version the minimal Runtime DOM Map for a local Script.", obj({flowId:str,save:bool}, ["flowId"])],
+  ["creator_site_research_history", "Read local Discovery and authoring history.", obj({siteKey:str})],
   ["creator_site_knowledge", "Read saved Site Knowledge versions.", obj({siteKey:str})],
   ["creator_site_save_knowledge", "Save the selected regions as Site Knowledge after owner confirmation.", obj({siteKey:str,revision:str,refs:{type:"array",items:str}})],
   ["creator_catalog", "Read local Sites, Actions and Scripts, plus cached SEO-OPS Action Tags.", obj({})],
@@ -255,12 +256,13 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     if (name === "creator_local_runtime" && args.save !== true)
       return adapter.command({ type: "localRuntimePackage", flowId: String(args.flowId) });
     const siteKey = args.siteKey as string;
+    if (name === "creator_site_research_history") return adapter.command({ type: "readSiteResearch", siteKey });
     if (name === "creator_site_knowledge") return adapter.command({ type: "readSiteKnowledge", siteKey });
     if (name === "creator_site_discover" || name === "creator_site_inspect") {
       assertBrowser();
       requireHost().getState();
       if (name === "creator_site_discover")
-        return adapter.command({ type: "discoverSiteDom", siteKey, text: args.text as string | undefined,
+        return adapter.command({ type: "discoverSiteDom", siteKey, actor: "agent", text: args.text as string | undefined,
           scope: args.scope as { revision: string; ref: string } | undefined });
       return adapter.command({ type: "inspectSiteDom", siteKey, revision: String(args.revision), ref: String(args.ref), highlight: args.highlight === true });
     }
@@ -420,7 +422,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           const knowledge = await adapter.command({ type: "readSiteKnowledge", siteKey }) as SiteKnowledgeVersion[];
           const selected = knowledge.find(version => version.version === args.knowledgeVersion);
           if (!selected || new URL(selected.page).origin !== page.origin) throw Error("SITE_KNOWLEDGE_VERSION_REQUIRED");
-          const live = await adapter.command({ type: "inspectSiteDom", siteKey, revision: String(args.snapshotRevision),
+          const live = await adapter.command({ type: "inspectSiteDom", siteKey, purpose: "target", actor: "agent", revision: String(args.snapshotRevision),
             ref: String(args.ref) }) as { page: string; region: DiscoveryRegion };
           if (!live.region.visible) throw Error("DOM_TARGET_NOT_VISIBLE");
           const { role, name, scope } = live.region;
@@ -442,7 +444,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
               knowledgeDigest: selected.digest } };
           validatePayload(domPayload);
           assertAuthoring();
-          await adapter.command({ type: "saveStep", id: stepId, name: String(args.name), payload: domPayload });
+          await adapter.command({ type: "saveStep", actor: "agent", id: stepId, name: String(args.name), payload: domPayload, research: { targetObservation: String(args.snapshotRevision) } });
           return context();
         }
         case "creator_save_step": {

@@ -1,3 +1,4 @@
+import type { Result } from "../shared/contracts.js";
 import { collectKnownPost, resolveKnownPostTarget } from "./known-post-collector.js";
 import { runBundle } from "./runner-package.js";
 import { StudioError, type ExecuteSnapshot } from "./admin-v3.js";
@@ -116,7 +117,7 @@ import { createHash as hashSiteKnowledge } from "node:crypto";
 import { DomInspector } from "./dom-inspector.js";
 import { compileLocalRuntime } from "./local-runtime.js";
 import type { LocalRuntimePackage } from "./local-runtime.js";
-import { validateDomCollection, type SiteKnowledgeVersion } from "../shared/site-knowledge.js";
+import { validateDomCollection, type SiteKnowledgeVersion, type ResearchEvent } from "../shared/site-knowledge.js";
 import { resolveUrlFromActionTag } from "../shared/action-tag-url.js";
 import { isSameStartPage, parseHttpStartUrl, START_URL_REQUIRED } from "../shared/start-url.js";
 import { createHash } from "node:crypto";
@@ -456,7 +457,7 @@ async function boot() {
     maximizable: true,
     fullscreenable: true,
     show: false,
-    title: "RPA Social Automation V2",
+    title: "RPA Creator V3",
     webPreferences: {
       preload: path.join(root, "preload/index.cjs"),
       contextIsolation: true,
@@ -819,6 +820,15 @@ async function boot() {
     { stepId: string; version: number; overrideId?: string } | undefined;
   function savedLocalRuntime(flowId: string): LocalRuntimePackage[] {
     return JSON.parse(store.setting("localRuntime:" + flowId) || "[]");
+  }
+
+  function researchHistory(siteKey: string): ResearchEvent[] {
+    return JSON.parse(store.setting("siteResearch:" + siteKey) || "[]");
+  }
+
+  function recordResearch(siteKey: string, event: Omit<ResearchEvent, "at">) {
+    store.setSetting("siteResearch:" + siteKey,
+      JSON.stringify([...researchHistory(siteKey).slice(-99), { ...event, at: new Date().toISOString() }]));
   }
 
   const scenarioDemos = () => Object.fromEntries(store.flows().flatMap(flow => {
@@ -1950,7 +1960,7 @@ async function boot() {
       case "appPage":
         isIdle();
         if (uiPlayAllRunId) throw new Error("Đợi Play All kết thúc trước khi chuyển màn hình.");
-        if (event.sender !== window.webContents || !["scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
+        if (event.sender !== window.webContents || !["site-knowledge", "scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
           throw new Error("Invalid app page");
         overlays.setPage(command.page);
         if (command.page !== "creator") armedTest = undefined;
@@ -2242,6 +2252,20 @@ async function boot() {
         store.saveFlow(restored);
         return state();
       }
+      case "readRuntimeVersions":
+      case "readDomStepRuns": {
+        const flow = store.flows().find(flow => flow.id === command.flowId && flow.localAction);
+        if (!flow) throw new Error("LOCAL_SCRIPT_REQUIRED");
+        if (command.type === "readRuntimeVersions") return savedLocalRuntime(flow.id);
+        const rows = store.db.prepare(`SELECT payload FROM runs
+          WHERE json_extract(payload, '$.flowId') = ? AND json_extract(payload, '$.execution.pipeline') = 'dom'
+          ORDER BY rowid DESC LIMIT 50`).all(flow.id) as {payload: string}[];
+        return rows.map(({payload}) => {
+          const run = JSON.parse(payload) as Result;
+          return { id: run.id, stepId: run.stepId, version: run.version, status: run.status,
+            reason: run.execution?.stopReason, batchId: run.execution?.batchRunId };
+        });
+      }
       case "localRunHistory":
         if (!store.flows().some(flow => flow.id === command.flowId && flow.localAction)) throw new Error("LOCAL_SCRIPT_REQUIRED");
         return store.localRuns(command.flowId);
@@ -2261,6 +2285,7 @@ async function boot() {
         return release;
       }
       case "readSiteKnowledge":
+      case "readSiteResearch":
       case "discoverSiteDom":
       case "inspectSiteDom":
       case "saveSiteKnowledge": {
@@ -2270,6 +2295,7 @@ async function boot() {
         const storageKey = "siteKnowledge:" + site.key;
         const readHistory = (): SiteKnowledgeVersion[] => JSON.parse(store.setting(storageKey) || "[]");
         if (command.type === "readSiteKnowledge") return readHistory();
+        if (command.type === "readSiteResearch") return researchHistory(site.key);
         if (site.browserSessionId && site.browserSessionId !== activeSessionId)
           throw new Error("SITE_BROWSER_SESSION_CHANGED");
         const wc = browser.view.webContents;
@@ -2278,8 +2304,23 @@ async function boot() {
         if (!live || live.origin !== start?.origin) throw new Error("SITE_ORIGIN_MISMATCH");
         if (!browser.visible || !browser.view.getVisible()) throw new Error("SITE_BROWSER_NOT_VISIBLE");
         const inspector = new DomInspector(() => browser.view.webContents);
-        if (command.type === "discoverSiteDom") return inspector.discover(command.text, command.scope);
-        if (command.type === "inspectSiteDom") return inspector.inspect(command.revision, command.ref, command.highlight);
+        const actor = "actor" in command && command.actor === "agent" ? "agent" : "owner";
+        if (command.type === "discoverSiteDom") {
+          const snapshot = await inspector.discover(command.text, command.scope);
+          recordResearch(site.key, { kind: "discovery", actor, page: snapshot.page,
+            observation: snapshot.revision, query: command.text?.slice(0, 96),
+            regions: snapshot.regions.map(({name, role, scope}) => ({name, role, scope})) });
+          return snapshot;
+        }
+        if (command.type === "inspectSiteDom") {
+          const inspection = await inspector.inspect(command.revision, command.ref, command.highlight);
+          if (command.purpose === "target" || command.purpose === "verification") {
+            const {name, role, scope} = inspection.region;
+            recordResearch(site.key, { kind: command.purpose, actor, page: inspection.page,
+              observation: command.revision, regions: [{name, role, scope}] });
+          }
+          return inspection;
+        }
         if (!Array.isArray(command.refs) || !command.refs.length || command.refs.length > 20)
           throw new Error("SITE_KNOWLEDGE_SELECTION_REQUIRED");
         const refs = [...new Set(command.refs)];
@@ -2299,6 +2340,8 @@ async function boot() {
           digest, createdAt: new Date().toISOString(), actor: command.actor === "agent" ? "agent" : "owner",
           page, regions };
         store.setSetting(storageKey, JSON.stringify([...history, version]));
+        recordResearch(site.key, { kind: "selection", actor, page,
+          observation: command.revision, version: version.version, regions });
         return version;
       }
       case "saveLocalSite": {
@@ -2582,7 +2625,14 @@ async function boot() {
       }
       case "saveStep": {
         isIdle();
-        store.saveStep(command.name, command.payload, command.id);
+        const step = store.saveStep(command.name, command.payload, command.id);
+        const flow = store.flow();
+        if (step.payload.dom && flow?.localAction) {
+          recordResearch(flow.localAction.siteKey, { kind: "step", actor: command.actor === "agent" ? "agent" : "owner",
+            page: step.payload.dom.target.page, flowId: flow.id, stepId: step.id, version: step.version, name: step.name,
+            observation: command.research?.targetObservation?.slice(0, 80),
+            verificationObservation: command.research?.verificationObservation?.slice(0, 80) });
+        }
         return state();
       }
       case "scriptHealthScan":
