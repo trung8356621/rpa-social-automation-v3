@@ -16,12 +16,18 @@ export function isCollectorBrowserHostPage(page: AppPage): boolean {
   return (COLLECTOR_BROWSER_HOST_PAGES as ReadonlyArray<AppPage>).includes(page);
 }
 
+export function isResearchBrowserPage(page: AppPage): boolean {
+  return page === "site-research" || page === "script-authoring";
+}
+
 export function shouldShowBrowserForPage(opts: {
   page: AppPage;
   browserVisible: boolean;
   collectorHostActive: boolean;
+  researchHostActive?: boolean;
 }): boolean {
   if (!opts.browserVisible) return false;
+  if (isResearchBrowserPage(opts.page)) return !!opts.researchHostActive;
   if (opts.page === "creator" || opts.page === "studio-run") return true;
   if (isCollectorBrowserHostPage(opts.page)) {
     return opts.collectorHostActive;

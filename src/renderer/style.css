@@ -4814,3 +4814,50 @@ body[data-panel="shell"] .collector-capture-split > aside.collector-capture-tool
 .discovery-group ul { padding-inline-start: 18px; }
 .discovery-group li { padding-block: 5px; }
 .discovery-group li label { display: block; }
+/* Creator V3 primary workspaces */
+.creator-sections { display: flex; align-items: center; gap: 4px; min-width: 0; height: 36px; padding: 0 12px; overflow-x: auto; background: #142238; }
+.creator-sections strong { color: #e7eff6; margin-right: 12px; white-space: nowrap; font-size: 13px; }
+.creator-sections button { margin: 0; border: 0; background: transparent; padding: 6px 11px; white-space: nowrap; }
+.creator-sections button[aria-current="page"], .creator-local-tabs button[aria-pressed="true"], .creator-list button[aria-pressed="true"] { background: #264359; color: #d7ffef; }
+.creator-sections .creator-advanced-link { margin-left: auto; color: #aabbd0; }
+.creator-chrome .creator-sections { flex: 0 0 auto; }
+.creator-page { box-sizing: border-box; margin-left: var(--app-nav-width); height: calc(100vh - 36px); overflow: auto; padding: 20px clamp(16px, 3vw, 44px); }
+.creator-page-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.creator-page-heading h1 { font-size: 25px; margin: 0; }
+.creator-page-heading h2 { font-size: 19px; margin: 0; }
+.creator-page-heading p { margin: 5px 0 0; color: #aabbd0; }
+.creator-overview-grid { display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); gap: 16px; max-width: 1220px; }
+.creator-card { padding: 16px; min-width: 0; background: #17263a; border: 1px solid #304659; border-radius: 12px; align-self: start; }
+.creator-card > h3 { margin-top: 12px; }
+.creator-address { overflow-wrap: anywhere; color: #aabbd0; }
+.creator-list { display: grid; gap: 6px; }
+.creator-list section { display: grid; gap: 5px; }
+.creator-list h3 { font-size: 13px; color: #aabbd0; margin: 9px 0 3px; }
+.creator-list button { text-align: left; width: 100%; min-width: 0; }
+.creator-action { padding: 12px 0; border-top: 1px solid #304659; }
+.creator-action h4 { margin: 0 0 6px; }
+.creator-action small, .creator-step-overview small { color: #aabbd0; margin-left: 5px; }
+.creator-actions, .creator-local-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.creator-local-tabs { margin-bottom: 12px; }
+.creator-step-overview { margin: 0; padding-left: 25px; }
+.creator-step-overview > li { padding-block: 10px; border-top: 1px solid #304659; }
+.creator-research { display: flex; flex-direction: column; overflow: hidden; }
+.creator-research .creator-page-heading { flex: 0 0 auto; margin-bottom: 12px; align-items: center; }
+.creator-research .creator-local-tabs { flex: 0 0 auto; }
+.creator-research-stage { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(350px, 1fr); gap: 14px; flex: 1; min-height: 0; }
+.creator-research-browser { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid #304659; background: #111e2e; border-radius: 10px; overflow: hidden; }
+.creator-research-browser header { flex: 0 0 auto; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #304659; }
+.creator-research-browser header span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.creator-browser-surface { flex: 1; min-height: 0; }
+.creator-research-discovery, .creator-research-records { overflow: auto; min-height: 0; }
+.creator-research-discovery { border: 1px solid #304659; border-radius: 10px; padding: 14px; background: #17263a; }
+.creator-discovery-search { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.creator-discovery-search label { flex: 1 1 160px; display: grid; gap: 4px; }
+@media (max-width: 930px) {
+  .creator-research-stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(95px, .8fr); }
+}
+@media (max-width: 620px) {
+  .creator-overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .creator-sections strong { display: none; }
+  .creator-sections button { padding-inline: 6px; }
+}

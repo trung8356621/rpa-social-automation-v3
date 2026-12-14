@@ -88,6 +88,15 @@ test("session-sensitive ops block any crop overlay or Auto Scan lock", () => {
   );
 });
 
+test("Research browser visibility follows its own measured host without changing Creator visibility", () => {
+  const hidden = { browserVisible: true, collectorHostActive: true };
+  assert.equal(shouldShowBrowserForPage({ page: "site-research", ...hidden }), false);
+  assert.equal(shouldShowBrowserForPage({ page: "site-research", ...hidden, researchHostActive: true }), true);
+  assert.equal(shouldShowBrowserForPage({ page: "script-authoring", ...hidden, researchHostActive: true }), true);
+  assert.equal(shouldShowBrowserForPage({ page: "site-research", ...hidden, researchHostActive: true, browserVisible: false }), false);
+  assert.equal(shouldShowBrowserForPage({ page: "creator", browserVisible: true, collectorHostActive: false }), true);
+});
+
 test("C2.2 browser visible only for Creator or active Collector Capture host", () => {
   assert.equal(
     shouldShowBrowserForPage({ page: "creator", browserVisible: true, collectorHostActive: false }),

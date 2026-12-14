@@ -81,6 +81,7 @@ import {
   shouldBlockActivateWorkspace,
   shouldBlockSessionSensitiveOp,
   shouldShowBrowserForPage,
+  isResearchBrowserPage,
 } from "../shared/collector-browser-host.js";
 import { effectiveMatchTo, matchToLabel, matchToLogLabel } from "../shared/match-to.js";
 import { DRAFT_KEYS } from "../shared/contracts.js";
@@ -870,6 +871,7 @@ async function boot() {
       page: overlays.page,
       browserVisible: browser.visible,
       collectorHostActive: Boolean(overlays.collectorHost?.active),
+      researchHostActive: !!overlays.researchHost,
     }),
     dataPath,
     // SQLite + Script-Request gaps (so new tags appear even when /action-tags is rate-limited).
@@ -1960,7 +1962,7 @@ async function boot() {
       case "appPage":
         isIdle();
         if (uiPlayAllRunId) throw new Error("Đợi Play All kết thúc trước khi chuyển màn hình.");
-        if (event.sender !== window.webContents || !["site-knowledge", "scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
+        if (event.sender !== window.webContents || !["site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
           throw new Error("Invalid app page");
         overlays.setPage(command.page);
         if (command.page !== "creator") armedTest = undefined;
@@ -3656,6 +3658,24 @@ async function boot() {
         );
         await writeFile(file, JSON.stringify(report, null, 2));
         return { ...report, path: file };
+      }
+      case "researchBrowserHost": {
+        isIdle();
+        if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+          throw new Error("Invalid research host sender.");
+        if (!isResearchBrowserPage(overlays.page)) return state();
+        const host = command.host;
+        if (host) {
+          const [width, height] = window.getContentSize();
+          if (![host.x, host.y, host.width, host.height].every(Number.isFinite) ||
+              host.x < 0 || host.y < 0 || host.width < 4 || host.height < 4 ||
+              host.x + host.width > width + 1 || host.y + host.height > height + 1)
+            throw new Error("Invalid research browser bounds.");
+        }
+        if (host) assertNoCropOverlay("mở Browser nghiên cứu");
+        overlays.setResearchHost(host);
+        if (host && !browser.visible) browser.setVisible(true);
+        return state();
       }
       case "collectorBrowserHost": {
         isIdle();

@@ -8,10 +8,11 @@ type Props = {
   onState: (state: State) => void;
   open: (flowId: string) => void;
   showBrowser: (siteKey: string) => void;
+  initialSiteKey?: string;
 };
 
-export function LocalSites({ state, locked, invoke, onState, open, showBrowser }: Props) {
-  const [siteKey, setSiteKey] = useState("");
+export function LocalSites({ state, locked, invoke, onState, open, showBrowser, initialSiteKey = "" }: Props) {
+  const [siteKey, setSiteKey] = useState(initialSiteKey);
   const [actionKey, setActionKey] = useState("");
   const [capability, setCapability] = useState<LocalAction["capability"]>("automation");
   const [busy, setBusy] = useState(false);

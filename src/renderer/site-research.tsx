@@ -4,9 +4,9 @@ import type { Discovery, DiscoveryRegion, DomCollectionPlan, DomCollectionResult
 
 import { KnowledgeVersions } from "./knowledge-visibility";
 
-type Props = { siteKey: string; invoke: <T>(command: Command) => Promise<T>; locked: boolean; openInitially?: boolean; flow?: Flow | null; onState: (state: State) => void };
+type Props = { siteKey: string; invoke: <T>(command: Command) => Promise<T>; locked: boolean; openInitially?: boolean; workspace?: boolean; flow?: Flow | null; onState: (state: State) => void };
 
-export function SiteResearch({ siteKey, invoke, locked, flow, onState, openInitially = false }: Props) {
+export function SiteResearch({ siteKey, invoke, locked, flow, onState, openInitially = false, workspace = false }: Props) {
   const [expanded, setExpanded] = useState(openInitially);
   const [edit, setEdit] = useState(false);
   const [query, setQuery] = useState("");
@@ -75,12 +75,12 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState, openIniti
   }
 
   return <section className="site-knowledge">
-    <button type="button" aria-pressed={expanded} onClick={() => {
+    {!workspace && <button type="button" aria-pressed={expanded} onClick={() => {
       setExpanded(!expanded);
       setError("");
-    }}>Site Knowledge</button>
+    }}>Site Knowledge</button>}
     {expanded && <>
-    <form onSubmit={event => { event.preventDefault(); discover(); }}>
+    <form className="creator-discovery-search" onSubmit={event => { event.preventDefault(); discover(); }}>
       <label>Find text <input value={query} onChange={event => setQuery(event.target.value)} maxLength={96} /></label>
       <button disabled={disabled}>{query.trim() ? "Find" : "Discover regions"}</button>
     </form>
@@ -107,11 +107,11 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState, openIniti
         </>}
         <button type="button" disabled={disabled} onClick={() => discover({ revision: snapshot.revision, ref: region.ref })}>Inspect inside</button>
       </li>)}</ul></section>)}
-      {focused?.ancestors && <section aria-label="DOM structure">
+      {focused?.ancestors && <details><summary>Advanced: DOM structure</summary>
         <p>Selected tag: {focused.attributes.tag}</p>
         <ul>{focused.ancestors.map(({ tag, role, attributes }, index) => <li key={index}>
           {tag} · {role} {Object.entries(attributes).map(([key, value]) => key + (value ? "=" + value : "")).join(" ")}
-        </li>)}</ul></section>}
+        </li>)}</ul></details>}
       {focused && <p>{focused.role} · {focused.actionable ? "Actionable" : "Not actionable"} · {Math.round(focused.bounds.width)} × {Math.round(focused.bounds.height)}</p>}
       <button disabled={disabled || !refs.length || refs.length > 20} onClick={() => void run(async () => {
         await invoke<SiteKnowledgeVersion>({ type: "saveSiteKnowledge", siteKey, revision: snapshot.revision, refs });
@@ -202,7 +202,7 @@ export function SiteResearch({ siteKey, invoke, locked, flow, onState, openIniti
       })}>Save Runtime DOM Map</button>
     </div>}
     {message && <p role="status">{message}</p>}
-    {history.length > 0 && <details><summary>Confirmed Global DOM Map ({history.length})</summary>
+    {!workspace && history.length > 0 && <details><summary>Confirmed Global DOM Map ({history.length})</summary>
       <KnowledgeVersions versions={history} />
     </details>}
     {error && <p role="alert">{error}</p>}

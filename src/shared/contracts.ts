@@ -20,7 +20,7 @@ import type {
 } from "./post-detail-collector/types.js";
 export type { ScriptReleaseManifest } from "./script-release.js";
 export type Rect = { x: number; y: number; width: number; height: number };
-export type MainPage = "site-knowledge" | "scenarios" | "browser-sessions" | "test-lab" | "visual-match-lab" | "settings" | "variations" | "widget-registry" | "workflows" | "builds-releases" | "collectors" | "collector-test-lab" | "feed-item-collector" | "post-detail-collector" | "collector-script-workspace";
+export type MainPage = "site-knowledge" | "site-research" | "script-library" | "script-authoring" | "scenarios" | "browser-sessions" | "test-lab" | "visual-match-lab" | "settings" | "variations" | "widget-registry" | "workflows" | "builds-releases" | "collectors" | "collector-test-lab" | "feed-item-collector" | "post-detail-collector" | "collector-script-workspace";
 export type AppPage = MainPage | "creator" | "test-case" | "studio-run";
 export type VariableValues = Record<string, string | string[] | number>;
 export type CaseRunStatus = "RUNNING" | "PASS" | "BLOCKED" | "SKIPPED" | "ERROR" | "ACTION_SENT";
@@ -523,6 +523,7 @@ export type Command =
   | { type: "setQaBridgeEnabled"; enabled: boolean }
   | { type: "confirmWindowClose" }
   | { type: "state" }
+  | { type: "researchBrowserHost"; host: Rect | null }
   | { type: "workspaceScroll"; left: number; top: number }
   | { type: "closeUiOverlay"; name: string }
   | { type: "organize"; groups: StepGroup[]; stepIds: string[] }

@@ -2,6 +2,7 @@ import { WebContentsView, type BrowserWindow } from "electron";
 import type { BrowserCore } from "./browser-core.js";
 import {
   isCollectorBrowserHostPage,
+  isResearchBrowserPage,
   normalizeCollectorHost,
   resolveBrowserViewBounds,
   sameCollectorHost,
@@ -18,7 +19,8 @@ export class CreatorOverlays {
   private expanded = { editor: false, debug: true };
   private executionDepth = 0;
   private visible = true;
-  page: AppPage = "scenarios";
+  page: AppPage = "site-knowledge";
+  researchHost: Rect | null = null;
   sidebarCollapsed: boolean;
   scroll = { left: 0, top: 0 };
   /** Capture-step host from renderer; ignored outside collectors. */
@@ -49,6 +51,7 @@ export class CreatorOverlays {
         page: this.page,
         browserVisible: true,
         collectorHostActive: Boolean(this.collectorHost?.active),
+        researchHostActive: !!this.researchHost,
       }));
     this.layout();
   }
@@ -68,6 +71,11 @@ export class CreatorOverlays {
     this.layout();
     return true;
   }
+  setResearchHost(host: Rect | null) {
+    if (sameRect(this.researchHost, host)) return;
+    this.researchHost = host;
+    this.layout();
+  }
   layout() {
     const [width, height] = this.window.getContentSize();
     const bounds = workspaceLayout(
@@ -81,7 +89,7 @@ export class CreatorOverlays {
     const scrollLeft = Math.min(this.scroll.left, Math.max(0, bounds.minWidth - width));
     bounds.browser.x -= scrollLeft;
     bounds.browser.y -= this.scroll.top;
-    const browserBounds = resolveBrowserViewBounds({
+    const browserBounds = (isResearchBrowserPage(this.page) && this.researchHost) || resolveBrowserViewBounds({
       page: this.page,
       collectorHost: this.collectorHost,
       creatorBrowser: bounds.browser,
@@ -135,6 +143,7 @@ export class CreatorOverlays {
     this.scroll = { left: 0, top: 0 };
     // Leaving collector-host pages drops Capture/Inspection host so Browser Core does not linger over other pages.
     if (!isCollectorBrowserHostPage(page)) this.collectorHost = null;
+    if (!isResearchBrowserPage(page)) this.researchHost = null;
     this.layout();
   }
   setSidebarCollapsed(collapsed: boolean) {
