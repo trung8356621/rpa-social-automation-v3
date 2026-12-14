@@ -2370,7 +2370,7 @@ function Creator() {
             {!activeCaseTab && (researchSiteKey || state?.flow?.localAction?.siteKey) && (
               <SiteResearch key={researchSiteKey || state?.flow?.localAction?.siteKey}
                 siteKey={researchSiteKey || state!.flow!.localAction!.siteKey}
-                invoke={invoke} locked={locked}/>
+                invoke={invoke} locked={locked} flow={state?.flow} onState={setState}/>
             )}
             {!activeCaseTab && <div className="creator-sidebar-tabs" role="tablist">
               <button role="tab" aria-selected={creatorSidebarTab === "steps"} onClick={() => setCreatorSidebarTab("steps")}>Steps</button>

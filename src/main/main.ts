@@ -2189,6 +2189,23 @@ async function boot() {
       case "seoOpsGetScriptRequests": {
         return await seoOpsSync.fetchScriptRequests();
       }
+      case "readLocalCollection": {
+        isIdle();
+        const flow = store.flow();
+        if (flow?.id !== command.flowId || !flow.localAction || !flow.domCollection)
+          throw new Error("LOCAL_COLLECTION_SCRIPT_REQUIRED");
+        const pack = compileLocalRuntime(flow, []);
+        const release = savedLocalRuntime(flow.id).find(item => item.digest === pack.digest);
+        if (!release) throw new Error("Save the current Runtime DOM Map before collecting.");
+        if (!browser.visible || !browser.view.getVisible()) throw new Error("SITE_BROWSER_NOT_VISIBLE");
+        const startedAt = new Date().toISOString(), runId = randomUUID();
+        const result = await new DomInspector(() => browser.view.webContents).collect(flow.domCollection);
+        const missing = flow.domCollection.fields.some(field => field.required && result.missing[field.key] > 0);
+        const status = result.rows.length && !missing ? "PASS" : "BLOCKED";
+        store.appendLocalRun(runId, flow.id, { runId, status, startedAt, finishedAt: new Date().toISOString(),
+          actor: "owner", runtimeVersion: release.version, runtimeDigest: release.digest, records: result.rows.length, recorded: false });
+        return { runId, status, result };
+      }
       case "configureDomCollection": {
         isIdle();
         const flow = store.flow();
@@ -2197,10 +2214,14 @@ async function boot() {
         if (flow.steps.length) throw new Error("DOM_COLLECTION_REQUIRES_EMPTY_SCRIPT");
         validateDomCollection(command.plan);
         const history: SiteKnowledgeVersion[] = JSON.parse(store.setting("siteKnowledge:" + flow.localAction.siteKey) || "[]");
+        const site = store.localCatalog().sites.find(entry => entry.key === flow.localAction?.siteKey);
+        const page = parseHttpStartUrl(command.plan.cards.page);
+        const current = parseHttpStartUrl(browser.view.webContents.getURL());
         if (!history.some(version => version.version === command.plan.knowledgeVersion && version.digest === command.plan.knowledgeDigest) ||
-            parseHttpStartUrl(flow.startUrl)?.origin !== new URL(command.plan.cards.page).origin)
+            !page || parseHttpStartUrl(site?.url)?.origin !== page.origin ||
+            !current || !isSameStartPage(current.href, page.href))
           throw new Error("SITE_KNOWLEDGE_VERSION_REQUIRED");
-        store.saveFlow({ ...flow, domCollection: command.plan });
+        store.saveFlow({ ...flow, startUrl: page.href, domCollection: command.plan });
         return state();
       }
       case "restoreLocalRuntime": {

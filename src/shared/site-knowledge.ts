@@ -15,7 +15,8 @@ export type DomStep = {
 };
 export type DomCollectionPlan = {
   cards: DomLocator;
-  fields: Array<{ key: string; selector: string; mode: "text" | "link"; label?: string; required?: boolean }>;
+  cardSelector?: string;
+  fields: Array<{ key: string; selector: string; mode: "text" | "link"; label?: string; hrefContains?: string; contains?: string; required?: boolean }>;
   limit: number;
   knowledgeVersion: number;
   knowledgeDigest: string;
@@ -29,15 +30,18 @@ export type DomCollectionResult = {
 
 export function validateDomCollection(plan: DomCollectionPlan): void {
   validateDomLocator(plan.cards);
+  const simple = /^(?:[a-z][a-z0-9-]*)?(?:\.[a-z][a-z0-9_-]*){0,2}(?:\[(?:role|dir|data-[a-z0-9-]+)(?:="[a-z0-9_-]+")?\])?$/i;
+  const validSelector = (value: string) => typeof value === "string" && value.length > 0 && value.length <= 96 && simple.test(value);
+  if (plan.cardSelector !== undefined && !validSelector(plan.cardSelector)) throw new Error("INVALID_DOM_COLLECTION");
   if (!Number.isSafeInteger(plan.limit) || plan.limit < 1 || plan.limit > 20 ||
       !Number.isSafeInteger(plan.knowledgeVersion) || plan.knowledgeVersion < 1 ||
       !/^[a-f0-9]{64}$/.test(plan.knowledgeDigest) ||
       !Array.isArray(plan.fields) || !plan.fields.length || plan.fields.length > 8 ||
       new Set(plan.fields.map(field => field.key)).size !== plan.fields.length ||
       plan.fields.some(field => !/^[a-z][a-z0-9_]{0,31}$/.test(field.key) ||
-        !/^(?:[a-z][a-z0-9-]*)?(?:\.[a-z][a-z0-9_-]*){0,2}$/i.test(field.selector) ||
-        !field.selector || !["text", "link"].includes(field.mode) ||
+        !validSelector(field.selector) || !["text", "link"].includes(field.mode) ||
         (field.required !== undefined && typeof field.required !== "boolean") ||
+        [field.hrefContains, field.contains].some(value => value !== undefined && (typeof value !== "string" || !value.trim() || value.length > 96)) ||
         (field.label !== undefined && (typeof field.label !== "string" || field.label.length > 96))))
     throw new Error("INVALID_DOM_COLLECTION");
 }
@@ -49,6 +53,7 @@ export type DiscoveryRegion = DomDescription & {
   actionable: boolean;
   scope?: DomDescription;
   attributes: Record<string, string>;
+  ancestors?: Array<{ role: string; tag: string; attributes: Record<string, string> }>;
 };
 export type Discovery = { page: string; revision: string; regions: DiscoveryRegion[]; truncated: boolean };
 export type SiteKnowledgeVersion = {

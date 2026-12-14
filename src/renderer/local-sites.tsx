@@ -13,6 +13,7 @@ type Props = {
 export function LocalSites({ state, locked, invoke, onState, open, showBrowser }: Props) {
   const [siteKey, setSiteKey] = useState("");
   const [actionKey, setActionKey] = useState("");
+  const [capability, setCapability] = useState<LocalAction["capability"]>("automation");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const catalog = state.localCatalog;
@@ -72,13 +73,16 @@ export function LocalSites({ state, locked, invoke, onState, open, showBrowser }
 
   return <section aria-label="Local Sites">
     <h2>Local Sites</h2>
-    <label>Site <select value={siteKey} disabled={disabled} onChange={event => {
-      setSiteKey(event.target.value);
-      setActionKey("");
-    }}>
-      <option value="">New Site</option>
-      {catalog?.sites.map(site => <option key={site.key} value={site.key}>{site.name}</option>)}
-    </select></label>
+    <div aria-label="Sites">
+      <button disabled={disabled} onClick={() => { setSiteKey(""); setActionKey(""); }}>New Site</button>
+      {catalog?.sites.map(entry => <button key={entry.key} disabled={disabled} aria-pressed={entry.key === siteKey}
+        onClick={() => {
+          setSiteKey(entry.key);
+          const available = catalog.actions.filter(action => action.siteKey === entry.key);
+          setActionKey(available.length === 1 ? available[0].key : "");
+          setCapability(available.length === 1 ? available[0].capability : "automation");
+        }}>{entry.name}</button>)}
+    </div>
     <form key={siteKey} onSubmit={saveSite}>
       <fieldset disabled={disabled}>
         {!site && <label>Site key <input name="key" required /></label>}
@@ -99,18 +103,20 @@ export function LocalSites({ state, locked, invoke, onState, open, showBrowser }
         onState(await invoke<State>({ type: "navigate", url: site.url }));
         showBrowser(site.key);
       })}>Load Site in Browser</button>
-      <label>Action <select value={actionKey} disabled={disabled} onChange={event => setActionKey(event.target.value)}>
-        <option value="">New Action</option>
-        {actions.map(action => <option key={action.key} value={action.key}>{action.name}</option>)}
-      </select></label>
+      <div aria-label="Actions">
+        <button disabled={disabled} onClick={() => { setActionKey(""); setCapability("automation"); }}>New Action</button>
+        {actions.map(entry => <button key={entry.key} disabled={disabled} aria-pressed={actionKey === entry.key}
+          onClick={() => { setActionKey(entry.key); setCapability(entry.capability); }}>{entry.name}</button>)}
+      </div>
       <form key={site.key + "/" + actionKey} onSubmit={saveAction}>
         <fieldset disabled={disabled}>
           {!action && <label>Action key <input name="key" required /></label>}
           <label>Action name <input name="name" required defaultValue={action?.name} /></label>
-          <label>Capability <select name="capability" defaultValue={action?.capability ?? "automation"}>
-            <option value="automation">Automation</option>
-            <option value="collection">Collection</option>
-          </select></label>
+          <input type="hidden" name="capability" value={capability} />
+          <div aria-label="Capability">
+            <button type="button" aria-pressed={capability === "automation"} onClick={() => setCapability("automation")}>Automation</button>
+            <button type="button" aria-pressed={capability === "collection"} onClick={() => setCapability("collection")}>Collection</button>
+          </div>
           <button>Save Action</button>
         </fieldset>
       </form>

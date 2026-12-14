@@ -38,20 +38,22 @@ function inspectDocument(query: Query) {
       default: return node.getAttribute("contenteditable") === "true" ? "textbox" : "region";
     }
   };
-  const name = (node: Element) => {
+  const name = (node: Element, includeText = query.kind === "discover" && !!query.text) => {
     const labelledBy = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).slice(0, 4)
       .map(id => id && document.getElementById(id)?.textContent).filter(Boolean).join(" ");
     const label = node.getAttribute("aria-label") || labelledBy || node.getAttribute("placeholder") ||
       (node as HTMLInputElement).labels?.[0]?.textContent || node.getAttribute("title");
     if (label) return short(label);
-    if (["link", "button", "heading"].includes(role(node))) return short((node as HTMLElement).innerText);
+    if (["link", "button", "heading"].includes(role(node)) ||
+        (includeText && node.matches("p,[dir]")))
+      return short((node as HTMLElement).innerText);
     return "";
   };
-  const descriptor = (node: Element) => ({ role: role(node), name: name(node) });
+  const descriptor = (node: Element, includeText?: boolean) => ({ role: role(node), name: name(node, includeText) });
   const landmarks = "dialog,[role=dialog],[role=alertdialog],nav,[role=navigation],main,[role=main],article,[role=article],section[aria-label]";
   const page = location.origin + location.pathname;
   const documentState = globalThis as typeof globalThis & {
-    __rpaDiscovery?: { revision: string; url: string; host: Element; nodes: Element[]; descriptions: string[] };
+    __rpaDiscovery?: { revision: string; url: string; host: Element; nodes: Element[]; descriptions: string[]; includeText: boolean };
   };
   function getNode(revision: string, ref: string) {
     const previous = documentState.__rpaDiscovery;
@@ -59,7 +61,7 @@ function inspectDocument(query: Query) {
     const node = previous?.nodes[index];
     if (!previous || previous.revision !== revision || previous.url !== location.href ||
       previous.host !== document.documentElement || !node?.isConnected ||
-      previous.descriptions[index] !== JSON.stringify(descriptor(node))) throw new Error("STALE_DOM_REFERENCE");
+      previous.descriptions[index] !== JSON.stringify(descriptor(node, previous.includeText))) throw new Error("STALE_DOM_REFERENCE");
     return node;
   }
   const bounds = (node: Element) => {
@@ -81,14 +83,19 @@ function inspectDocument(query: Query) {
     return top && (top === node || node.contains(top)) &&
       !node.closest(":disabled,[aria-disabled=true]") ? { x, y } : null;
   };
-  const describe = (node: Element, ref: string) => {
+  const structuralAttributes = (node: Element) => Object.fromEntries(
+    node.getAttributeNames().filter(key => key === "role" || key === "dir" || key === "data-testid" ||
+      (/^data-[a-z0-9-]+$/.test(key) && ["true", "false", ""].includes(node.getAttribute(key) ?? "other")))
+      .slice(0, 10).map(key => [key, short(node.getAttribute(key))]),
+  );
+  const describe = (node: Element, ref: string, includeText?: boolean) => {
     const scope = node.parentElement?.closest(landmarks);
     const attributes: Record<string, string> = { tag: node.localName };
     for (const key of ["type", "data-testid", "aria-haspopup"]) {
       const value = node.getAttribute(key);
       if (value) attributes[key] = short(value);
     }
-    return { ...descriptor(node), ref, bounds: bounds(node), visible: visible(node),
+    return { ...descriptor(node, includeText), ref, bounds: bounds(node), visible: visible(node),
       actionable: Boolean(hit(node)), attributes, ...(scope ? { scope: descriptor(scope) } : {}) };
   };
   const matches = (node: Element, expected: DomDescription, aliases: string[] = []) =>
@@ -102,24 +109,31 @@ function inspectDocument(query: Query) {
   if (query.kind === "collect") {
     const { cards, fields, limit } = query.plan;
     if (cards.page !== page) throw new Error("DOM_PAGE_CHANGED");
-    const candidates = document.querySelectorAll(selector);
+    const candidates = document.querySelectorAll(query.plan.cardSelector ?? selector);
     if (candidates.length > 5000) throw new Error("DOM_SCAN_LIMIT");
-    const picked = Array.from(candidates).filter(node => matches(node, cards, cards.aliases) &&
+    const picked = Array.from(candidates).filter(node => (!query.plan.cardSelector || cards.name ? matches(node, cards, cards.aliases) : true) &&
       inScope(node, cards.scope) && node.getClientRects().length > 0 && !node.closest("[inert],[aria-hidden=true]"));
     const missing = Object.fromEntries(fields.map(field => [field.key, 0]));
     const rows = picked.slice(0, limit).map(card => Object.fromEntries(fields.map(field => {
-      const matches = Array.from(card.querySelectorAll(field.selector)).filter(node =>
-        field.label === undefined || name(node) === field.label);
-      const node = matches.length === 1 ? matches[0] : undefined;
-      let value: string | null = null;
-      if (node && field.mode === "text") value = clean((node as HTMLElement).innerText).slice(0, 2000) || null;
-      if (node && field.mode === "link") {
-        const raw = node.getAttribute("href");
-        if (raw) {
+      const values = new Set<string>();
+      for (const node of card.querySelectorAll(field.selector)) {
+        if (field.label !== undefined && name(node) !== field.label) continue;
+        if (field.mode === "text") {
+          const value = clean((node as HTMLElement).innerText).slice(0, 2000);
+          if (value && (field.contains === undefined || value.includes(field.contains))) values.add(value);
+        } else {
+          const raw = node.getAttribute("href");
+          if (!raw) continue;
           const url = new URL(raw, location.href);
-          if (url.origin === location.origin && !url.username && !url.password) value = url.origin + url.pathname;
+          if (url.origin === location.origin && !url.username && !url.password &&
+              (field.hrefContains === undefined || url.pathname.includes(field.hrefContains))) values.add(url.origin + url.pathname);
         }
       }
+      // A single card on an explicitly identified detail route can render its
+      // timestamp as text or link to several views of the same post.
+      const isDetailRoute = field.mode === "link" && picked.length === 1 &&
+        field.hrefContains && field.hrefContains !== "/" && location.pathname.endsWith(field.hrefContains);
+      const value = isDetailRoute ? page : values.size === 1 ? [...values][0] : null;
       if (value === null) missing[field.key]++;
       return [field.key, value];
     })));
@@ -161,23 +175,26 @@ function inspectDocument(query: Query) {
       document.documentElement.append(overlay);
       setTimeout(() => overlay.remove(), 1200);
     }
-    return { page, region: describe(node, query.ref) };
+    const ancestors = [];
+    for (let parent = node.parentElement; parent && ancestors.length < 12; parent = parent.parentElement)
+      ancestors.push({ role: role(parent), tag: parent.localName, attributes: structuralAttributes(parent) });
+    return { page, region: { ...describe(node, query.ref, documentState.__rpaDiscovery?.includeText), ancestors } };
   }
   if (query.kind !== "discover") throw new Error("INVALID_DOM_QUERY");
   const root = query.scope ? getNode(query.scope.revision, query.scope.ref) : document.body;
   const filter = query.text?.trim().slice(0, 96).toLowerCase();
-  const candidates = root?.querySelectorAll(selector);
+  const candidates = root?.querySelectorAll(filter ? selector + ",p,[dir]" : selector);
   const nodes: Element[] = [];
   for (let index = 0; candidates && index < Math.min(2000, candidates.length) && nodes.length < 64; index++) {
     const node = candidates[index];
     if (!visible(node) || (filter && !name(node).toLowerCase().includes(filter))) continue;
-    if (node.closest("article,[role=article]") && root === document.body && role(node) !== "article") continue;
+    if (!filter && node.closest("article,[role=article]") && root === document.body && role(node) !== "article") continue;
     if (role(node) === "article" && root === document.body) continue;
     if (name(node) || node.matches(landmarks)) nodes.push(node);
   }
   const revision = Array.from(crypto.getRandomValues(new Uint32Array(4))).map(value => value.toString(16)).join("-");
   documentState.__rpaDiscovery = { revision, url: location.href, host: document.documentElement,
-    nodes, descriptions: nodes.map(node => JSON.stringify(descriptor(node))) };
+    nodes, includeText: Boolean(filter), descriptions: nodes.map(node => JSON.stringify(descriptor(node, Boolean(filter)))) };
   return { page, revision, regions: nodes.map((node, index) => describe(node, "dom-" + (index + 1))),
     truncated: nodes.length === 64 || (candidates?.length ?? 0) > 2000 };
 }

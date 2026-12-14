@@ -445,6 +445,7 @@ export type Command =
   | { type: "readSiteKnowledge"; siteKey: string }
   | { type: "localRuntimePackage"; flowId: string; save?: boolean }
   | { type: "localRunHistory"; flowId: string }
+  | { type: "readLocalCollection"; flowId: string }
   | { type: "configureDomCollection"; flowId: string; plan: import("./site-knowledge.js").DomCollectionPlan }
   | { type: "restoreLocalRuntime"; flowId: string; version: number }
   | { type: "saveSiteKnowledge"; siteKey: string; revision: string; refs: string[]; actor?: "agent" }
