@@ -54,6 +54,8 @@ export type CaseResult = {
   recordingPath?: string; recordingError?: string;
   collection?: Extract<Awaited<ReturnType<typeof import("../main/known-post-collector.js").collectKnownPost>>, { kind: "collected" }>["data"];
   collectionExecutionDigest?: string;
+  domCollection?: import("./site-knowledge.js").DomCollectionResult;
+  localRuntimeDigest?: string;
   error?: ExecutionError;
 };
 export type StepVersionRef = { id: string; version: number };
@@ -118,6 +120,7 @@ export type VisualTarget = {
   clickOffset?: { x: number; y: number };
 };
 export type Payload = {
+  dom?: import("./site-knowledge.js").DomStep;
   action: Action;
   writeIdentity?: WriteIdentity;
   variableId?: string;
@@ -240,6 +243,7 @@ export type Flow = {
   actionTagId?: number;
   actionTagKey?: string;
   localAction?: { siteKey: string; key: string };
+  domCollection?: import("./site-knowledge.js").DomCollectionPlan;
   scriptRequestId?: string;
   resultType?: "status" | "collection";
   collectionType?: string;
@@ -274,7 +278,7 @@ export type ExecutionStart = {
   version: number;
   overrideId?: string;
   matchTo: "none" | "current" | "top" | "middle" | "bottom";
-  pipeline: "auto-roi" | "ocr-viewport" | "quick-tag-position" | "sleep";
+  pipeline: "dom" | "auto-roi" | "ocr-viewport" | "quick-tag-position" | "sleep";
   sleepMs?: number;
 };
 export type ExecutionDetails = ExecutionStart & {
@@ -436,6 +440,14 @@ export type SavedRunSummaryItem = {
 };
 
 export type Command =
+  | { type: "discoverSiteDom"; siteKey: string; text?: string; scope?: { revision: string; ref: string } }
+  | { type: "inspectSiteDom"; siteKey: string; revision: string; ref: string; highlight?: boolean }
+  | { type: "readSiteKnowledge"; siteKey: string }
+  | { type: "localRuntimePackage"; flowId: string; save?: boolean }
+  | { type: "localRunHistory"; flowId: string }
+  | { type: "configureDomCollection"; flowId: string; plan: import("./site-knowledge.js").DomCollectionPlan }
+  | { type: "restoreLocalRuntime"; flowId: string; version: number }
+  | { type: "saveSiteKnowledge"; siteKey: string; revision: string; refs: string[]; actor?: "agent" }
   | { type: "saveLocalSite"; site: LocalSite; create: boolean }
   | { type: "saveLocalAction"; action: LocalAction; create: boolean }
   | { type: "studio"; request: V3Request }
@@ -771,6 +783,7 @@ export type Command =
     };
 export const DRAFT_KEYS = [
   "authoringClean",
+  "localAuthoringClean",
   "authoringRevision",
   "variableId",
   "state",

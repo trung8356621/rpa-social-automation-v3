@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import sharp from "sharp";
+import type { DiscoveryRegion, DomCollectionPlan, DomLocator, SiteKnowledgeVersion } from "../../../shared/site-knowledge.js";
 import type { Command, Flow, Payload, Rect, State, Variable, VisualTarget } from "../../../shared/contracts.js";
 import { SUPPORTED_ACTIONS, TARGET_ACTIONS } from "../../../shared/authoring-actions.js";
 import { validatePayload } from "../../storage.js";
@@ -21,11 +22,27 @@ const payload = obj({
 }, ["action"]);
 const variable = obj({id:str,key:str,type:{enum:["text","file","files","integer","number"]},description:str}, ["id","key","type"]);
 const revision = { flowId: str, revision: str };
+const description = obj({role:str,name:{type:"string"}});
+const locator = obj({role:str,name:{type:"string"},page:str,aliases:{type:"array",items:str},scope:description,
+  attribute:obj({name:{enum:["data-testid"]},value:str})},
+  ["role","name","page"]);
 const tools = [
   ["creator_context", "Read the current saved Script, its Steps, variables, revision, and compact browser state.", obj({})],
+  ["creator_site_discover", "Discover bounded DOM labels and regions in the approved Site.", obj({siteKey:str,text:str,scope:obj({revision:str,ref:str})}, ["siteKey"])],
+  ["creator_site_inspect", "Read a live DOM region or show its highlight.", obj({siteKey:str,revision:str,ref:str,highlight:bool}, ["siteKey","revision","ref"])],
+  ["creator_configure_dom_collection", "Save a local Collection schema using an existing Site Knowledge version.",
+    obj({...revision,cards:locator,fields:{type:"array",items:obj({key:str,selector:str,mode:{enum:["text","link"]},
+      label:str,required:bool}, ["key","selector","mode"])},limit:num,knowledgeVersion:num})],
+  ["creator_ensure_local_test_case", "Create or refresh a local Test Lab case without running it.", obj(revision)],
+  ["creator_restore_local_runtime", "Restore the saved Script step pins for a local Runtime DOM Map version.", obj({...revision,version:num})],
+  ["creator_local_run_history", "Read recent local Test Lab runs and Runtime DOM Map identities.", obj({flowId:str})],
+  ["creator_local_runtime", "Build or version the minimal Runtime DOM Map for a local Script.", obj({flowId:str,save:bool}, ["flowId"])],
+  ["creator_site_knowledge", "Read saved Site Knowledge versions.", obj({siteKey:str})],
+  ["creator_site_save_knowledge", "Save the selected regions as Site Knowledge after owner confirmation.", obj({siteKey:str,revision:str,refs:{type:"array",items:str}})],
   ["creator_catalog", "Read local Sites, Actions and Scripts, plus cached SEO-OPS Action Tags.", obj({})],
   ["creator_save_local_site", "Create or update a Site in the local catalog.", obj({key:str,name:str,url:str,browserSessionId:str,create:bool}, ["key","name","url","create"])],
   ["creator_save_local_action", "Create or update an Action in the local catalog.", obj({siteKey:str,key:str,name:str,capability:{enum:["automation","collection"]},create:bool})],
+  ["creator_open_local_script", "Open an existing local Script without discarding owner edits.", obj({flowId:str})],
   ["creator_create_local_script", "Create a Script for a local Action.", obj({siteKey:str,actionKey:str,name:str})],
   ["creator_action_schema", "Read supported Action Types and authoring input schema.", obj({})],
   ["creator_observe", "Return a compact control snapshot of the approved browser session. Does not click or return page HTML.", obj({})],
@@ -36,6 +53,10 @@ const tools = [
   ["creator_execution_trace", "Read the last native Step Test trace: match, dispatch, and outcome. Does not execute.", obj({stepId:str}, [])],
   ["creator_create_script", "Create a new Script only for a distinct reusable workflow.", obj({name:str,actionTagKey:str})],
   ["creator_update_script", "Update the current Script's Action Tag or Path inputs.", obj({...revision,actionTagKey:str,pathInputValues:{type:"object",additionalProperties:str}}, ["flowId","revision"])],
+  ["creator_save_dom_step", "Save a DOM step against a live inspected element and a post-condition for its local Script.",
+    obj({...revision, name:str, snapshotRevision:str, ref:str, stepId:str, knowledgeVersion:num,
+      action:{enum:["CLICK_TARGET","CLICK_AND_TYPE","WAIT_VERIFY"]}, variableId:str, verify:locator, verifyVariableId:str, aliases:{type:"array",items:str}},
+      ["flowId","revision","name","snapshotRevision","ref","knowledgeVersion","action","verify"])],
   ["creator_save_step", "Append a Step or save a new version of an existing Step in the current Script.", obj({...revision,stepId:str,name:str,payload,targetId:str}, ["flowId","revision","name","payload"])],
   ["creator_reorder_steps", "Reorder all Steps of the current Script.", obj({...revision,stepIds:{type:"array",items:str}})],
   ["creator_capture_target", "Capture a visual ROI in the browser session approved when the Owner enabled the bridge. Returns the target id; include the crop image only when includeImage is true.", obj({...revision,roi:rect,includeImage:bool}, ["flowId","revision","roi"])],
@@ -115,7 +136,7 @@ function check(value:unknown,schema:Schema,name:string):void {
 export type CreatorAuthoringAdapter = {
   state(): State;
   browserKey(): string;
-  assertWritable(): void;
+  assertWritable(local?: boolean): void;
   confirm(name:string, detail:string): Promise<boolean>;
   command(command:Command): Promise<unknown>;
   runCase(id:string, guard:()=>void): Promise<unknown>;
@@ -230,24 +251,63 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
         id:tag.id,key:tag.tag_key,siteKey:tag.site_key??tag.platform,pathKey:tag.path_key??tag.target,urlPattern:tag.url_pattern,pathInputs:tag.path_inputs,
       }))};
     }
+    if (name === "creator_local_run_history") return adapter.command({type:"localRunHistory",flowId:String(args.flowId)});
+    if (name === "creator_local_runtime" && args.save !== true)
+      return adapter.command({ type: "localRuntimePackage", flowId: String(args.flowId) });
+    const siteKey = args.siteKey as string;
+    if (name === "creator_site_knowledge") return adapter.command({ type: "readSiteKnowledge", siteKey });
+    if (name === "creator_site_discover" || name === "creator_site_inspect") {
+      assertBrowser();
+      requireHost().getState();
+      if (name === "creator_site_discover")
+        return adapter.command({ type: "discoverSiteDom", siteKey, text: args.text as string | undefined,
+          scope: args.scope as { revision: string; ref: string } | undefined });
+      return adapter.command({ type: "inspectSiteDom", siteKey, revision: String(args.revision), ref: String(args.ref), highlight: args.highlight === true });
+    }
     if (busy) throw Error("AUTHORING_BUSY: another authoring request is running.");
     busy=true;
     try {
       const localInput = args as Record<string, string>;
       switch (name) {
+        case "creator_local_runtime":
+          adapter.assertWritable(true);
+          return adapter.command({ type: "localRuntimePackage", flowId: String(args.flowId), save: true });
+        case "creator_site_save_knowledge": {
+          const page = assertBrowser();
+          requireHost().getState();
+          adapter.assertWritable(true);
+          const refs = args.refs as string[];
+          if (!refs.length || refs.length > 20) throw Error("SITE_KNOWLEDGE_SELECTION_REQUIRED");
+          const browserKey = adapter.browserKey();
+          const regions = await Promise.all(refs.map(ref => adapter.command({ type: "inspectSiteDom", siteKey,
+            revision: String(args.revision), ref }) as Promise<{ region: { role: string; name: string } }>));
+          const detail = regions.map(({region}) => region.role + " " + region.name).join("\n");
+          if (!await adapter.confirm("Save selected Site Knowledge?", siteKey + " · " + page.pathname + "\n" + detail))
+            throw Error("OWNER_CONFIRMATION_REQUIRED");
+          assertBrowser();
+          if (browserKey !== adapter.browserKey()) throw Error("DOM_DOCUMENT_CHANGED");
+          adapter.assertWritable(true);
+          return adapter.command({ type: "saveSiteKnowledge", siteKey, revision: String(args.revision), refs, actor: "agent" });
+        }
         case "creator_save_local_site":
-          adapter.assertWritable();
+          adapter.assertWritable(true);
           await adapter.command({ type: "saveLocalSite", create: args.create === true,
             site: { key: localInput.key, name: localInput.name, url: localInput.url, browserSessionId: localInput.browserSessionId } });
           return adapter.state().localCatalog;
         case "creator_save_local_action":
-          adapter.assertWritable();
+          adapter.assertWritable(true);
           await adapter.command({ type: "saveLocalAction", create: args.create === true,
             action: { siteKey: localInput.siteKey, key: localInput.key, name: localInput.name,
               capability: localInput.capability === "collection" ? "collection" : "automation" } });
           return adapter.state().localCatalog;
+        case "creator_open_local_script":
+          adapter.assertWritable(true);
+          if (!adapter.state().flows.some(flow => flow.id === args.flowId && flow.localAction))
+            throw Error("LOCAL_SCRIPT_REQUIRED");
+          await adapter.command({type:"openFlow",id:String(args.flowId)});
+          return context();
         case "creator_create_local_script":
-          adapter.assertWritable();
+          adapter.assertWritable(true);
           await adapter.command({ type: "newLocalFlow", siteKey: localInput.siteKey, actionKey: localInput.actionKey, name: localInput.name });
           return context();
       }
@@ -255,7 +315,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
       const current=creating?null:readFlow(args);
       const assertAuthoring=()=>{
         security.assertFreshSession();
-        adapter.assertWritable();
+        adapter.assertWritable(!!current?.flow.localAction);
         if (current) readFlow(args);
         else if (!(adapter.state().actionTags??[]).some(tag=>tag.tag_key===args.actionTagKey)) throw Error("UNKNOWN_ACTION_TAG");
       };
@@ -323,6 +383,68 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
         case "creator_target_ocr":
           security.assertFreshSession();
           return adapter.command({type:"ocrTarget",asset:knownTarget(args.targetId).asset});
+        case "creator_configure_dom_collection": {
+          assertAuthoring();
+          if (!flow.localAction || flow.resultType !== "collection") throw Error("LOCAL_COLLECTION_SCRIPT_REQUIRED");
+          const page = assertBrowser();
+          requireHost().getState();
+          const cards = args.cards as DomLocator;
+          if (new URL(cards.page).origin !== page.origin) throw Error("SITE_ORIGIN_MISMATCH");
+          const history = await adapter.command({type:"readSiteKnowledge",siteKey:flow.localAction.siteKey}) as SiteKnowledgeVersion[];
+          const selected = history.find(version => version.version === args.knowledgeVersion);
+          if (!selected) throw Error("SITE_KNOWLEDGE_VERSION_REQUIRED");
+          const plan: DomCollectionPlan = { cards, fields: args.fields as DomCollectionPlan["fields"],
+            limit: Number(args.limit), knowledgeVersion: selected.version, knowledgeDigest: selected.digest };
+          assertAuthoring();
+          await adapter.command({type:"configureDomCollection",flowId:flow.id,plan});
+          return context();
+        }
+        case "creator_ensure_local_test_case": {
+          assertAuthoring();
+          if (!flow.localAction) throw Error("LOCAL_SCRIPT_REQUIRED");
+          requireLoopback(flow.startUrl ?? "");
+          const {item} = await adapter.command({type:"ensureScenarioTestCase",flowId:flow.id,defaultAcceptance:true}) as {item:{id:string;name:string}};
+          return {id:item.id,name:item.name};
+        }
+        case "creator_restore_local_runtime":
+          assertAuthoring();
+          if (!flow.localAction) throw Error("LOCAL_SCRIPT_REQUIRED");
+          await adapter.command({type:"restoreLocalRuntime",flowId:flow.id,version:Number(args.version)});
+          return context();
+        case "creator_save_dom_step": {
+          assertAuthoring();
+          const page = assertBrowser();
+          requireHost().getState();
+          if (!flow.localAction) throw Error("LOCAL_SCRIPT_REQUIRED");
+          const siteKey = flow.localAction.siteKey;
+          const knowledge = await adapter.command({ type: "readSiteKnowledge", siteKey }) as SiteKnowledgeVersion[];
+          const selected = knowledge.find(version => version.version === args.knowledgeVersion);
+          if (!selected || new URL(selected.page).origin !== page.origin) throw Error("SITE_KNOWLEDGE_VERSION_REQUIRED");
+          const live = await adapter.command({ type: "inspectSiteDom", siteKey, revision: String(args.snapshotRevision),
+            ref: String(args.ref) }) as { page: string; region: DiscoveryRegion };
+          if (!live.region.visible) throw Error("DOM_TARGET_NOT_VISIBLE");
+          const { role, name, scope } = live.region;
+          const testId = live.region.attributes["data-testid"];
+          const target: DomLocator = { page: live.page, role, name, scope, aliases: args.aliases as string[] | undefined,
+            ...(testId ? { attribute: { name: "data-testid", value: testId } } : {}) };
+          const verify = args.verify as DomLocator;
+          const stepId = args.stepId as string | undefined;
+          const previous = current!.steps.find(step => step?.id === stepId);
+          if (stepId && !previous?.payload.dom) throw Error("DOM_STEP_REQUIRED");
+          const variableId = args.variableId as string | undefined;
+          const verifyVariableId = args.verifyVariableId as string | undefined;
+          for (const id of [variableId, verifyVariableId]) {
+            if (id && !flow.variables?.some(variable => variable.id === id && variable.type === "text"))
+              throw Error("DOM_TEXT_VARIABLE_REQUIRED");
+          }
+          const domPayload: Payload = { action: args.action as Payload["action"], variableId,
+            dom: { target, verify: { locator: verify }, verifyVariableId, knowledgeVersion: selected.version,
+              knowledgeDigest: selected.digest } };
+          validatePayload(domPayload);
+          assertAuthoring();
+          await adapter.command({ type: "saveStep", id: stepId, name: String(args.name), payload: domPayload });
+          return context();
+        }
         case "creator_save_step": {
           const stepId=args.stepId as string|undefined;
           if (stepId&&!flow.steps.some(s=>s.id===stepId)) throw Error("UNKNOWN_STEP");
@@ -397,7 +519,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           if (!args.caseId) return {cases:cases.map(item=>({id:item.id,name:item.name,recording:item.recording,status:item.lastResult?.status}))};
           const item=cases.find(item=>item.id===args.caseId);
           if (!item||item.sessionId!==current!.state.activeBrowserSessionId) throw Error("TEST_CASE_SESSION_MISMATCH");
-          if (flow.resultType==="collection") throw Error("COLLECTOR_TEST_LAB_USE_CREATOR_UI");
+          if (flow.resultType==="collection" && !flow.domCollection) throw Error("COLLECTOR_TEST_LAB_USE_CREATOR_UI");
           const target=requireLoopback(item.startUrl);
           if (assertBrowser().origin!==target.origin) throw Error("TEST_CASE_BROWSER_ORIGIN_MISMATCH");
           await confirmExecution(`${flow.name} · ${item.name} · ${target.origin}`);
@@ -411,7 +533,8 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           guard();
           await adapter.runCase(item.id,guard);
           const result=adapter.state().testLab?.cases.find(entry=>entry.id===item.id)?.lastResult;
-          return {runId:result?.runId,status:result?.status,recorded:!!result?.recordingPath};
+          return {runId:result?.runId,status:result?.status,recorded:!!result?.recordingPath,
+            runtimeDigest:result?.localRuntimeDigest,collection:result?.domCollection};
         }
         case "creator_publish_registry": {
           if (flow.localAction) throw Error("LOCAL_ACTION_REGISTRY_UNAVAILABLE");

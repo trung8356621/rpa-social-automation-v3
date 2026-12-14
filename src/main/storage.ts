@@ -33,6 +33,7 @@ import {
 } from "../shared/geometry.js";
 import { validateVisualEnvironment } from "../shared/visual-environment.js";
 import { defaultNetworkSettings, validateNetworkSettings, type NetworkSettings } from "../shared/network-mode.js";
+import { validateDomLocator } from "../shared/site-knowledge.js";
 import { SUPPORTED_ACTIONS, TARGET_ACTIONS } from "../shared/authoring-actions.js";
 
 function validatePayloadInternal(p: Payload, allowDraft: boolean) {
@@ -100,7 +101,20 @@ function validatePayloadInternal(p: Payload, allowDraft: boolean) {
       p.target || p.variableId || p.text || p.files)) {
     throw new Error("Recovery target is only valid on a click without a stored target or variable.");
   }
-  const needsTarget = p.targetSource === undefined && (TARGET_ACTIONS as readonly string[]).includes(p.action);
+  if (p.dom !== undefined) {
+    if (!p.dom || !["CLICK_TARGET", "CLICK_AND_TYPE", "WAIT_VERIFY"].includes(p.action) ||
+        p.target || p.targetSource || p.writeIdentity || p.method || !p.dom.verify ||
+        !Number.isSafeInteger(p.dom.knowledgeVersion) || p.dom.knowledgeVersion < 1 ||
+        !/^[a-f0-9]{64}$/.test(p.dom.knowledgeDigest) ||
+        (p.action === "CLICK_AND_TYPE" && p.dom.target?.role !== "textbox"))
+      throw new Error("INVALID_DOM_STEP");
+    validateDomLocator(p.dom.target);
+    validateDomLocator(p.dom.verify.locator);
+    if (new URL(p.dom.target.page).origin !== new URL(p.dom.verify.locator.page).origin ||
+        (p.dom.verify.text !== undefined && (typeof p.dom.verify.text !== "string" || !p.dom.verify.text.trim())))
+      throw new Error("INVALID_DOM_POSTCONDITION");
+  }
+  const needsTarget = !p.dom && p.targetSource === undefined && (TARGET_ACTIONS as readonly string[]).includes(p.action);
   if (
     needsTarget &&
     !allowDraft &&
@@ -219,6 +233,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS steps(id TEXT NOT NULL,version INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(id,version));
       CREATE TABLE IF NOT EXISTS overrides(id TEXT PRIMARY KEY,step_id TEXT NOT NULL,base_version INTEGER NOT NULL,payload TEXT NOT NULL,FOREIGN KEY(step_id,base_version) REFERENCES steps(id,version));
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS local_run_ledger(id TEXT PRIMARY KEY,flow_id TEXT NOT NULL,payload TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS local_run_ledger_flow ON local_run_ledger(flow_id);
       CREATE TABLE IF NOT EXISTS action_tags(
         id INTEGER PRIMARY KEY,
         tag_key TEXT NOT NULL UNIQUE,
@@ -757,6 +773,15 @@ export class Store {
       )
       .run(key, value);
     if (!key.startsWith("seoOps")) this.changed();
+  }
+  appendLocalRun(runId: string, flowId: string, entry: unknown): void {
+    this.db.prepare("INSERT OR IGNORE INTO local_run_ledger (id,flow_id,payload) VALUES (?,?,?)")
+      .run(runId, flowId, JSON.stringify(entry));
+  }
+  localRuns(flowId: string): unknown[] {
+    const rows = this.db.prepare("SELECT payload FROM local_run_ledger WHERE flow_id=? ORDER BY rowid DESC LIMIT 50")
+      .all(flowId) as {payload: string}[];
+    return rows.map(row => JSON.parse(row.payload));
   }
   localCatalog(): LocalCatalog {
     const catalog = this.setting("localAuthoringCatalog");

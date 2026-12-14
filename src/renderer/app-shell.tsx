@@ -97,7 +97,7 @@ function ScenarioDemo({ flowId, state, invoke }: { flowId: string; state?: State
   </>;
 }
 
-export function ScenariosPage({ state, name, setName, locked, open, create, quickAcceptance, sessionControl, update, invoke, seoOpsSession, autoSyncEnabled, reconnectSeoOps, onState, navigate }: {
+export function ScenariosPage({ state, name, setName, locked, open, create, quickAcceptance, sessionControl, update, invoke, seoOpsSession, autoSyncEnabled, reconnectSeoOps, onState, navigate, researchSite }: {
   state?: State; name: string; setName: (name: string) => void; locked: boolean;
   open: (id: string, focus?: { stepId: string; version: number }) => void;
   create: (actionTagKey?: string, customName?: string) => void;
@@ -109,6 +109,7 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
   reconnectSeoOps?: () => void;
   onState?: (state: State) => void;
   navigate?: (page: AppPage) => void;
+  researchSite: (siteKey: string) => void;
 }) {
   type BackupResult = { status: "working" | "verified" | "incomplete" | "cancelled" | "failed";
     message?: string; counts?: { scenarios: number; stepVersions: number; assets: number; missingFiles: number };
@@ -546,7 +547,7 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
     )}
 
     {state && invoke && onState && <LocalSites state={state} locked={disabled}
-      invoke={invoke} onState={onState} open={open} showBrowser={() => navigate?.("creator")} />}
+      invoke={invoke} onState={onState} open={open} showBrowser={researchSite} />}
     {actionTags.length === 0 && !state?.localCatalog?.sites.length && (
       <div className="empty-tags-box">
         <h3 style={{ margin: "0 0 8px 0", color: "#e2e8f0" }}>Chưa có Action Tag từ SEO-OPS</h3>

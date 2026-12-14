@@ -6,10 +6,11 @@ import {
   logTestBoundary,
 } from "./main-error-log.js";
 import { resolvePayload } from "../shared/flow-model.js";
+import { DomInspector } from "./dom-inspector.js";
 import { validatePayload } from "./storage.js";
 import path from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Flow, Payload, Result, ExecutionStart, ExecutionDetails, Rect, Step } from "../shared/contracts.js";
 import { BrowserCore, InputFocusNotSettled, InputNotReady } from "./browser-core.js";
 import { Store } from "./storage.js";
@@ -108,7 +109,7 @@ export class Runtime {
     const matchTo = effectiveMatchTo(payload);
     return { stepId, version, overrideId, matchTo,
       ...(payload.action === "SLEEP" ? { sleepMs: payload.sleepMs } : {}),
-      pipeline: payload.action === "SLEEP" ? "sleep" : payload.action === "QUICK_TAG" ? "quick-tag-position" : matchTo === "none" ? "auto-roi" : "ocr-viewport" };
+      pipeline: payload.dom ? "dom" : payload.action === "SLEEP" ? "sleep" : payload.action === "QUICK_TAG" ? "quick-tag-position" : matchTo === "none" ? "auto-roi" : "ocr-viewport" };
   }
   async test(
     stepId: string,
@@ -270,6 +271,7 @@ export class Runtime {
     for (const plan of plans)
       for (const payload of plan.payloads) {
         try {
+          if (payload.dom) continue;
           assertVisualEnvironment(payload, flow.zoom, {
             width: this.browser.bounds.width,
             height: this.browser.bounds.height,
@@ -406,6 +408,7 @@ export class Runtime {
       input: Result["input"];
     let resolution: Result["resolution"];
     let clickSent = false;
+    let domWriteKey: string | undefined;
     let networkHint: string | undefined;
     const pageWasLoading = this.browser.view.webContents.isLoading();
     let upload: Result["upload"] =
@@ -419,8 +422,49 @@ export class Runtime {
           }
         : undefined;
     try {
-      before = ["TYPE_ONLY", "SCROLL", "SLEEP"].includes(payload.action) ? undefined : await this.browser.capture();
-      if (payload.action === "SLEEP") {
+      before = payload.dom || ["TYPE_ONLY", "SCROLL", "SLEEP"].includes(payload.action) ? undefined : await this.browser.capture();
+      if (payload.dom) {
+        const dom = payload.dom;
+        const inspector = new DomInspector(() => this.browser.view.webContents);
+        const verification = dom.verify!;
+        if (payload.action !== "WAIT_VERIFY") {
+          const beforeDispatch = await inspector.verify(verification);
+          if (beforeDispatch.ok || beforeDispatch.reason === "DOM_TARGET_AMBIGUOUS")
+            throw new TargetNotConfident("DOM_POSTCONDITION_ALREADY_PRESENT");
+          const position = await inspector.resolve(dom.target);
+          if (!position.ok) throw new TargetNotConfident(position.reason);
+          const zoom = this.browser.view.webContents.getZoomFactor();
+          if (payload.action === "CLICK_TARGET" && verification.text) {
+            const action = (this.batchFlow ?? this.store.flow())?.localAction;
+            const key = createHash("sha256").update(JSON.stringify([action, dom.target.page, verification])).digest("hex");
+            domWriteKey = "domDispatch:" + key;
+            if (this.store.setting(domWriteKey)) throw new TargetNotConfident("DOM_WRITE_ALREADY_ATTEMPTED");
+            this.store.setSetting(domWriteKey, "pending");
+          }
+          this.browser.click(position.x * zoom, position.y * zoom);
+          clickSent = true;
+          if (payload.action === "CLICK_AND_TYPE") {
+            const deadline = Date.now() + 550;
+            let focused = await inspector.resolve(dom.target, true);
+            while (!focused.ok && focused.reason === "DOM_FOCUS_CHANGED" && Date.now() < deadline) {
+              await new Promise(resolve => setTimeout(resolve, 35));
+              focused = await inspector.resolve(dom.target, true);
+            }
+            if (!focused.ok) throw new TargetNotConfident(focused.reason);
+            input = await this.browser.typeOnly(payload.text!, payload.inputMethod);
+          }
+        }
+        const deadline = Date.now() + Math.min(8000, Math.max(250, payload.timeoutMs ?? 2500));
+        let observed = await inspector.verify(verification);
+        while (!observed.ok && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 80));
+          observed = await inspector.verify(verification);
+        }
+        if (!observed.ok) throw new TargetNotConfident(clickSent ? "DOM_OUTCOME_UNKNOWN: Review the page before retrying." : observed.reason);
+        if (domWriteKey) this.store.setSetting(domWriteKey, "verified");
+        status = "VERIFIED";
+        message = "DOM post-condition verified.";
+      } else if (payload.action === "SLEEP") {
         const startedAt = Date.now();
         logMainEvent(this.runDir, "sleep-start", { ...execution, sleepMs: payload.sleepMs });
         await new Promise(resolve => setTimeout(resolve, payload.sleepMs!));
@@ -690,7 +734,7 @@ export class Runtime {
               ? `VERIFIED: điều kiện ${match.method === "ocr" ? `chữ “${match.text}”` : "ảnh"} đã khớp. Chỉ xác nhận điều kiện của step.`
               : `Đã gửi click một lần${input ? " rồi gửi nội dung nhập" : ""}; chưa xác nhận kết quả nghiệp vụ.${input?.warning ? ` ${input.warning}` : ""}`;
       }
-      execution.stopReason = payload.action === "SLEEP" ? "SLEEP_COMPLETED" : match ? (resolution?.context?.some(context => context.confirmed) ? "MATCHED_CONTEXT_CONFIRMED" : "MATCHED") : "ACTION_SENT";
+      execution.stopReason = payload.dom ? "DOM_VERIFIED" : payload.action === "SLEEP" ? "SLEEP_COMPLETED" : match ? (resolution?.context?.some(context => context.confirmed) ? "MATCHED_CONTEXT_CONFIRMED" : "MATCHED") : "ACTION_SENT";
     } catch (e) {
       const ocrFailure = e instanceof TargetNotConfident
         ? e.resolution?.attempts.find(attempt => attempt.method === "ocr" && attempt.outcome === "failed") : undefined;
@@ -745,7 +789,9 @@ export class Runtime {
     await new Promise((r) => setTimeout(r, 120));
     // Keep the live page/focus after input. Evidence capture is an explicit user action.
     let after: Result["after"], evidenceWarning: string | undefined;
-    if (payload.action === "QUICK_TAG") {
+    if (payload.dom) {
+      after = undefined;
+    } else if (payload.action === "QUICK_TAG") {
       after = afterQuickTag;
     } else if (payload.action === "UPLOAD_FILE") {
       await new Promise((r) => setTimeout(r, 750));

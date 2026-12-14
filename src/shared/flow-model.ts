@@ -13,6 +13,12 @@ export function resolvePayload(p: Payload, f: Flow): Payload {
     const values = Object.fromEntries((f.variables ?? []).map(v => [v.key, f.defaultPattern?.values[v.id]]));
     p = { ...p, writeIdentity: bindWriteIdentity(p.writeIdentity, p.action, values) };
   }
+  if (p.dom?.verifyVariableId && p.dom.verify) {
+    const field = f.variables?.find(variable => variable.id === p.dom?.verifyVariableId && variable.type === "text");
+    const text = field && f.defaultPattern?.values[field.id];
+    if (typeof text !== "string" || !text.trim() || text.length > 20000) throw new Error("DOM_VERIFY_VARIABLE_REQUIRED");
+    p = { ...p, dom: { ...p.dom, verify: { ...p.dom.verify, text } } };
+  }
   if (!["TYPE_ONLY", "CLICK_AND_TYPE", "UPLOAD_FILE", "QUICK_TAG"].includes(p.action))
     return p;
   const v = f.variables?.find((v) => v.id === p.variableId),

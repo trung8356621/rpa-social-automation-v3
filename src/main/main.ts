@@ -112,6 +112,11 @@ import {
 import { createSeoOpsTokenStore } from "./seo-ops-token-store.js";
 import { createSeoOpsBackupScheduler } from "./seo-ops-backup-scheduler.js";
 import { collectScriptAssets, createSeoOpsSyncService } from "./seo-ops-sync.js";
+import { createHash as hashSiteKnowledge } from "node:crypto";
+import { DomInspector } from "./dom-inspector.js";
+import { compileLocalRuntime } from "./local-runtime.js";
+import type { LocalRuntimePackage } from "./local-runtime.js";
+import { validateDomCollection, type SiteKnowledgeVersion } from "../shared/site-knowledge.js";
 import { resolveUrlFromActionTag } from "../shared/action-tag-url.js";
 import { isSameStartPage, parseHttpStartUrl, START_URL_REQUIRED } from "../shared/start-url.js";
 import { createHash } from "node:crypto";
@@ -545,10 +550,10 @@ async function boot() {
         evidenceDir: () => path.join(dataPath, "qa-embedded-browser-mcp", "evidence"),
         lastExecution: () => lastAuthoringExecution,
         browserKey: () => JSON.stringify([activeSessionId, browser.view.webContents.id, browser.view.webContents.getURL()]),
-        assertWritable: () => {
+        assertWritable: (local = false) => {
           isIdle();
           assertNoCropOverlay("Creator Authoring");
-          if (closing || uiPlayAllRunId || draft.get("authoringClean")?.value !== true)
+          if (closing || uiPlayAllRunId || draft.get(local ? "localAuthoringClean" : "authoringClean")?.value !== true)
             throw new Error("OWNER_DRAFT_OPEN: save or discard unsaved edits in Creator.");
         },
         confirm: async (message, detail) => (await dialog.showMessageBox(window, {
@@ -561,7 +566,7 @@ async function boot() {
           const result = await handleCreatorCommand({
             sender: window.webContents, senderFrame: window.webContents.mainFrame,
           }, command);
-          if (["newFlow", "newLocalFlow", "saveLocalSite", "saveLocalAction", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
+          if (["newFlow", "newLocalFlow", "openFlow", "saveLocalSite", "saveLocalAction", "configureDomCollection", "restoreLocalRuntime", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
             publishDraft("state", state());
             publishDraft("authoringRevision", revision);
           }
@@ -724,7 +729,7 @@ async function boot() {
   ipcMain.on("creator:draft", (event, request) => {
     if (!trusted(event) || !request || !keys.has(request.key) ||
         (request.write && (request.key === "authoringRevision" ||
-          (request.key === "authoringClean" && event.sender !== window.webContents)))) {
+          (["authoringClean", "localAuthoringClean"].includes(request.key) && event.sender !== window.webContents)))) {
       event.returnValue = null;
       return;
     }
@@ -812,14 +817,22 @@ async function boot() {
   let uiPlayAllViewportRestore: (() => void) | undefined;
   let armedTest:
     { stepId: string; version: number; overrideId?: string } | undefined;
+  function savedLocalRuntime(flowId: string): LocalRuntimePackage[] {
+    return JSON.parse(store.setting("localRuntime:" + flowId) || "[]");
+  }
+
   const scenarioDemos = () => Object.fromEntries(store.flows().flatMap(flow => {
     const raw = store.setting(`videoDemo:${flow.id}`);
     if (!raw) return [];
     try {
       const demo = JSON.parse(raw) as VideoDemoAttachment;
       const samePins = JSON.stringify(demo.stepVersions ?? []) === JSON.stringify(flow.steps);
+      const knownVersion = flow.localAction && savedLocalRuntime(flow.id).find(item => String(item.version) === demo.scriptVersion);
+      const currentDigest = knownVersion && compileLocalRuntime(flow, flow.steps.map(ref => store.step(ref.id, ref.version))).digest;
+      const currentDemo = samePins && (!flow.localAction || (!!knownVersion && currentDigest === demo.executionDigest &&
+        knownVersion.digest === demo.executionDigest));
       return [[flow.id, { caseId: demo.caseId, runId: demo.testRunId, selectedAt: demo.selectedAt,
-        status: samePins ? "ready" as const : "outdated" as const }]];
+        status: currentDemo ? "ready" as const : "outdated" as const }]];
     } catch { return []; }
   }));
   const state = (): State => ({
@@ -1020,7 +1033,7 @@ async function boot() {
     const session = browserSessions.list().find(session => session.id === item.sessionId);
     let batchId: string | undefined;
     let currentStep: Step | undefined;
-    let contextReady = false, screenshotAttempted = false;
+    let contextReady = false, screenshotAttempted = false, domOnly = false;
     let outcome: CaseResult = { runId, caseId: id, caseName: item.name,
       flowId: item.flowId, scenarioName: savedFlow?.name ?? item.flowId,
       sessionId: item.sessionId, sessionName: session?.name ?? item.sessionId, startUrl: start.href,
@@ -1030,7 +1043,7 @@ async function boot() {
       window.webContents.send("creator:case-state", state());
     };
     const screenshot = async () => {
-      if (screenshotAttempted) return;
+      if (screenshotAttempted || domOnly) return;
       screenshotAttempted = true;
       // Preflight/setup can fail before Case Session is opened. Do not invent a Session
       // ownership error — outcome.message already carries the real BLOCKED reason.
@@ -1052,6 +1065,8 @@ async function boot() {
       }
       flow.defaultPattern = { values: structuredClone(item.values) };
       const steps = flow.steps.map(ref => store.step(ref.id, ref.version));
+      domOnly = !!flow.domCollection || (steps.length > 0 && steps.every(step => !!step.payload.dom));
+      if (flow.localAction && domOnly) outcome.localRuntimeDigest = compileLocalRuntime(flow, steps).digest;
       outcome.steps = steps.map(step => ({ stepId: step.id, name: step.name, version: step.version,
         status: "PENDING", message: "Chưa chạy." }));
       // Case-level only here. Per-Step assert + upload checks run inside Runtime.test
@@ -1102,7 +1117,8 @@ async function boot() {
       {
         browser.setNativeVisibility(true);
         if (!browser.view.webContents.isDestroyed()) browser.view.webContents.focus();
-        const surface = await browser.prepareVisibleSurface();
+        const surface: { ok: boolean; attempts: number; error?: string } = domOnly
+          ? { ok: true, attempts: 0 } : await browser.prepareVisibleSurface();
         const viewport = await browser.view.webContents.executeJavaScript(
           `({width:innerWidth,height:innerHeight,url:location.href})`,
           true,
@@ -1129,7 +1145,14 @@ async function boot() {
       }
       // Values are checked in the Case's Browser, before any Step sends input.
       validateVariables(flow.variables ?? [], item.values);
-      if (collectorTarget) {
+      if (flow.domCollection) {
+        executionGuard?.();
+        const result = await new DomInspector(() => browser.view.webContents).collect(flow.domCollection);
+        outcome.domCollection = result;
+        const missingRequired = flow.domCollection.fields.some(field => field.required && result.missing[field.key] > 0);
+        outcome.status = result.rows.length && !missingRequired ? "PASS" : "BLOCKED";
+        outcome.message = `DOM Collection: ${result.rows.length} records.${missingRequired ? " Required fields missing." : ""}`;
+      } else if (collectorTarget) {
         outcome.message = "Đang đọc bài viết và thread tại permalink đã xác minh.";
         publish();
         const result = await collectKnownPost(browser.view.webContents, collectorTarget, AbortSignal.timeout(20_000));
@@ -1215,9 +1238,19 @@ async function boot() {
         catch (error) { outcome.evidenceError = `Không lưu được metadata ảnh: ${String(error)}`; }
         // Commit the new reference before pruning; never overwrite the previous image while writing.
         testLab.result(id, outcome);
+        if (savedFlow?.localAction) {
+          const release = savedLocalRuntime(savedFlow.id).find(item => item.digest === outcome.localRuntimeDigest);
+          store.appendLocalRun(runId, savedFlow.id, { runId, caseId: id, status: outcome.status,
+            startedAt: outcome.startedAt, finishedAt: outcome.finishedAt, actor: executionGuard ? "agent" : "owner",
+            runtimeVersion: release?.version, runtimeDigest: outcome.localRuntimeDigest,
+            steps: outcome.steps?.map(({ stepId, version, status }) => ({ stepId, version, status })),
+            records: outcome.domCollection?.rows.length, recorded: !!outcome.recordingPath });
+        }
         const pinsCurrent = JSON.stringify(item.stepVersions ?? savedFlow?.steps ?? []) === JSON.stringify(savedFlow?.steps ?? []);
-        if (outcome.status === "PASS" && outcome.recordingPath && pinsCurrent && !store.setting(`videoDemo:${item.flowId}`)) {
-          try { await promoteDemo(id, runId, true); }
+        const demoMissing = !store.setting(`videoDemo:${item.flowId}`) ||
+          (outcome.localRuntimeDigest && scenarioDemos()[item.flowId]?.status !== "ready");
+        if (outcome.status === "PASS" && outcome.recordingPath && pinsCurrent && demoMissing) {
+          try { await promoteDemo(id, runId, !outcome.localRuntimeDigest); }
           catch (error) {
             outcome.evidenceError = [outcome.evidenceError, `Không tự gắn được Script Demo: ${String(error)}`].filter(Boolean).join(" ");
             testLab.result(id, outcome);
@@ -1254,10 +1287,16 @@ async function boot() {
     // User-selected Demo attaches to the current Script pins/digest — Case pin drift must not
     // block selecting a playable recording. Sync still enforces execution integrity.
     const steps = flow.steps.map((ref) => store.step(ref.id, ref.version));
-    const scriptVersion = requestedVersion || store.setting(`seoOpsVersion:${flow.id}`) || "1";
+    const localRuntime = result.localRuntimeDigest ? compileLocalRuntime(flow, steps) : undefined;
+    const localRelease = localRuntime && savedLocalRuntime(flow.id).find(item =>
+      item.digest === localRuntime.digest && (!requestedVersion || requestedVersion === String(item.version)));
+    if (localRuntime && (localRuntime.digest !== result.localRuntimeDigest || !localRelease))
+      throw new Error("VIDEO_DEMO: save and test the matching local Runtime DOM Map version.");
+    const scriptVersion = localRelease ? String(localRelease.version) :
+      requestedVersion || store.setting(`seoOpsVersion:${flow.id}`) || "1";
     // Demo attach ships available ROI assets only — never invent missing files / never block on Step health.
     const { assets } = await collectScriptAssets(flow, steps, assetDir);
-    const executionDigest = buildScriptCatalogSnapshot({ flow, steps, version: scriptVersion, assets, videoDemo: undefined }).execution_digest;
+    const executionDigest = localRuntime?.digest ?? buildScriptCatalogSnapshot({ flow, steps, version: scriptVersion, assets, videoDemo: undefined }).execution_digest;
     const collector = flow.resultType === "collection" && flow.collectionType === "known_post_v1";
     if ((collector || result.collection) &&
         (!collector || result.collection?.status !== "complete" || result.collectionExecutionDigest !== executionDigest)) {
@@ -2149,6 +2188,97 @@ async function boot() {
       }
       case "seoOpsGetScriptRequests": {
         return await seoOpsSync.fetchScriptRequests();
+      }
+      case "configureDomCollection": {
+        isIdle();
+        const flow = store.flow();
+        if (flow?.id !== command.flowId || !flow.localAction || flow.resultType !== "collection")
+          throw new Error("LOCAL_COLLECTION_SCRIPT_REQUIRED");
+        if (flow.steps.length) throw new Error("DOM_COLLECTION_REQUIRES_EMPTY_SCRIPT");
+        validateDomCollection(command.plan);
+        const history: SiteKnowledgeVersion[] = JSON.parse(store.setting("siteKnowledge:" + flow.localAction.siteKey) || "[]");
+        if (!history.some(version => version.version === command.plan.knowledgeVersion && version.digest === command.plan.knowledgeDigest) ||
+            parseHttpStartUrl(flow.startUrl)?.origin !== new URL(command.plan.cards.page).origin)
+          throw new Error("SITE_KNOWLEDGE_VERSION_REQUIRED");
+        store.saveFlow({ ...flow, domCollection: command.plan });
+        return state();
+      }
+      case "restoreLocalRuntime": {
+        isIdle();
+        const flow = store.flow();
+        if (flow?.id !== command.flowId || !flow.localAction) throw new Error("LOCAL_SCRIPT_REQUIRED");
+        const history: LocalRuntimePackage[] = JSON.parse(store.setting("localRuntime:" + flow.id) || "[]");
+        const selected = history.find(entry => entry.version === command.version);
+        if (!selected) throw new Error("LOCAL_RUNTIME_VERSION_NOT_FOUND");
+        const steps = selected.steps.map(({ id, version }) => store.step(id, version));
+        const pins = steps.map(({ id, version }) => ({ id, version }));
+        const restored = { ...flow, startUrl: selected.startUrl, steps: pins,
+          domCollection: selected.collection, groups: flow.groups?.map(group => ({
+            ...group, stepIds: group.stepIds.filter(id => pins.some(step => step.id === id)),
+          })) };
+        if (compileLocalRuntime(restored, steps).digest !== selected.digest)
+          throw new Error("LOCAL_RUNTIME_DEPENDENCIES_CHANGED");
+        store.saveFlow(restored);
+        return state();
+      }
+      case "localRunHistory":
+        if (!store.flows().some(flow => flow.id === command.flowId && flow.localAction)) throw new Error("LOCAL_SCRIPT_REQUIRED");
+        return store.localRuns(command.flowId);
+      case "localRuntimePackage": {
+        isIdle();
+        const flow = store.flows().find(flow => flow.id === command.flowId);
+        if (!flow?.localAction) throw new Error("LOCAL_SCRIPT_REQUIRED");
+        const key = "localRuntime:" + flow.id;
+        const history: LocalRuntimePackage[] = JSON.parse(store.setting(key) || "[]");
+        const draft = compileLocalRuntime(flow, flow.steps.map(step => store.step(step.id, step.version)));
+        const latest = history.at(-1);
+        if (latest?.digest === draft.digest) return latest;
+        if (!command.save) return { ...draft, version: null };
+        const release: LocalRuntimePackage = { ...draft, version: (latest?.version ?? 0) + 1,
+          createdAt: new Date().toISOString() };
+        store.setSetting(key, JSON.stringify([...history, release]));
+        return release;
+      }
+      case "readSiteKnowledge":
+      case "discoverSiteDom":
+      case "inspectSiteDom":
+      case "saveSiteKnowledge": {
+        isIdle();
+        const site = store.localCatalog().sites.find(site => site.key === command.siteKey);
+        if (!site) throw new Error("LOCAL_SITE_NOT_FOUND");
+        const storageKey = "siteKnowledge:" + site.key;
+        const readHistory = (): SiteKnowledgeVersion[] => JSON.parse(store.setting(storageKey) || "[]");
+        if (command.type === "readSiteKnowledge") return readHistory();
+        if (site.browserSessionId && site.browserSessionId !== activeSessionId)
+          throw new Error("SITE_BROWSER_SESSION_CHANGED");
+        const wc = browser.view.webContents;
+        const start = parseHttpStartUrl(site.url);
+        const live = parseHttpStartUrl(wc.getURL());
+        if (!live || live.origin !== start?.origin) throw new Error("SITE_ORIGIN_MISMATCH");
+        if (!browser.visible || !browser.view.getVisible()) throw new Error("SITE_BROWSER_NOT_VISIBLE");
+        const inspector = new DomInspector(() => browser.view.webContents);
+        if (command.type === "discoverSiteDom") return inspector.discover(command.text, command.scope);
+        if (command.type === "inspectSiteDom") return inspector.inspect(command.revision, command.ref, command.highlight);
+        if (!Array.isArray(command.refs) || !command.refs.length || command.refs.length > 20)
+          throw new Error("SITE_KNOWLEDGE_SELECTION_REQUIRED");
+        const refs = [...new Set(command.refs)];
+        const regions: SiteKnowledgeVersion["regions"] = [];
+        for (const ref of refs) {
+          const { region, page } = await inspector.inspect(command.revision, ref);
+          if (page !== live.origin + live.pathname || !region.visible) throw new Error("STALE_DOM_REFERENCE");
+          regions.push({ name: region.name, role: region.role, ...(region.scope ? { scope: region.scope } : {}) });
+        }
+        if (wc !== browser.view.webContents || wc.getURL() !== live.href) throw new Error("DOM_DOCUMENT_CHANGED");
+        const page = live.origin + live.pathname;
+        const digest = hashSiteKnowledge("sha256").update(JSON.stringify({ page, regions })).digest("hex");
+        const history = readHistory();
+        const latest = history.at(-1);
+        if (latest?.digest === digest) return latest;
+        const version: SiteKnowledgeVersion = { siteKey: site.key, version: (latest?.version ?? 0) + 1,
+          digest, createdAt: new Date().toISOString(), actor: command.actor === "agent" ? "agent" : "owner",
+          page, regions };
+        store.setSetting(storageKey, JSON.stringify([...history, version]));
+        return version;
       }
       case "saveLocalSite": {
         isIdle();

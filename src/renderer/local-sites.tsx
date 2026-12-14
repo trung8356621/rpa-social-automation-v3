@@ -7,7 +7,7 @@ type Props = {
   invoke: <T>(command: Command) => Promise<T>;
   onState: (state: State) => void;
   open: (flowId: string) => void;
-  showBrowser: () => void;
+  showBrowser: (siteKey: string) => void;
 };
 
 export function LocalSites({ state, locked, invoke, onState, open, showBrowser }: Props) {
@@ -97,7 +97,7 @@ export function LocalSites({ state, locked, invoke, onState, open, showBrowser }
           await invoke<State>({ type: "switchBrowserSession", id: site.browserSessionId });
         }
         onState(await invoke<State>({ type: "navigate", url: site.url }));
-        showBrowser();
+        showBrowser(site.key);
       })}>Load Site in Browser</button>
       <label>Action <select value={actionKey} disabled={disabled} onChange={event => setActionKey(event.target.value)}>
         <option value="">New Action</option>

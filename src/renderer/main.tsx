@@ -15,6 +15,7 @@ import { type PlayAllBeginResult } from "../shared/play-all-preflight";
 import { StepList } from "./step-list";
 import { TargetModal } from "./target-modal";
 import { UiPopover } from "./ui-popover";
+import { SiteResearch } from "./site-research";
 import { NetworkSettings } from "./network-settings";
 import { QaBridgeSettings } from "./qa-bridge-settings";
 import { CompletionSoundSettings } from "./completion-sound-settings";
@@ -275,6 +276,7 @@ function Creator() {
     ? resolveSeoOpsAuthGate(seoOpsSession, appPage)
     : { validating: false, locked: false, redirectPage: undefined };
   const seoOpsGateActive = shell && (authGate.validating || authGate.locked);
+  const [researchSiteKey, setResearchSiteKey] = useState("");
   const creatorVisible = !seoOpsGateActive && appPage === "creator";
   const activeCaseTab = tabs.find(t => t.id === activeTabId && t.kind === "test-case");
   useEffect(() => {
@@ -1079,7 +1081,7 @@ function Creator() {
   }
   goToFlowRef.current = goToFlow;
   async function changeAppPage(page: AppPage) {
-    const target: AppPage = shell && !seoOpsAuthenticatedRef.current && page !== "settings" ? "settings" : page;
+    const target: AppPage = shell && !seoOpsAuthenticatedRef.current && !isLocalAuthoringPage(page) ? "settings" : page;
     const next = await invoke<State>({ type: "appPage", page: target });
     setState(next);
     if (["scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(target)) setMainPage(target as MainPage);
@@ -1700,7 +1702,10 @@ function Creator() {
   const dirtyRef = useRef(anyDirty);
   dirtyRef.current = anyDirty;
   useEffect(() => {
-    if (shell) window.creator.writeDraft("authoringClean", !anyDirty && seoOpsAuthenticated);
+    if (shell) {
+      window.creator.writeDraft("authoringClean", !anyDirty && seoOpsAuthenticated);
+      window.creator.writeDraft("localAuthoringClean", !anyDirty);
+    }
   }, [anyDirty, seoOpsAuthenticated]);
   useEffect(() => {
     if (!shell || !authoringRevision || dirtyRef.current) return;
@@ -1853,6 +1858,7 @@ function Creator() {
         invoke={invoke}
         seoOpsSession={seoOpsSession}
         autoSyncEnabled={seoOpsAutoSyncEnabled}
+        researchSite={siteKey => { setResearchSiteKey(siteKey); navigateApp("creator"); }}
         reconnectSeoOps={() => navigateApp("settings")}
         onState={setState}
         navigate={navigateApp}
@@ -2361,6 +2367,11 @@ function Creator() {
           </nav>
           </header>
           <aside className="creator-steps" aria-label="Script sidebar">
+            {!activeCaseTab && (researchSiteKey || state?.flow?.localAction?.siteKey) && (
+              <SiteResearch key={researchSiteKey || state?.flow?.localAction?.siteKey}
+                siteKey={researchSiteKey || state!.flow!.localAction!.siteKey}
+                invoke={invoke} locked={locked}/>
+            )}
             {!activeCaseTab && <div className="creator-sidebar-tabs" role="tablist">
               <button role="tab" aria-selected={creatorSidebarTab === "steps"} onClick={() => setCreatorSidebarTab("steps")}>Steps</button>
               <button role="tab" aria-selected={creatorSidebarTab === "tests"} onClick={() => setCreatorSidebarTab("tests")}>Tests</button>

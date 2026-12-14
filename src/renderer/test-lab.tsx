@@ -224,6 +224,12 @@ export function CaseResultView({ item, state, locked = false, runAgain, compact 
     </div>
     <section className="case-result-outcome" aria-label="Kết quả chạy" role={["BLOCKED", "ERROR", "FAILED"].includes(result.status) ? "alert" : "status"}>
       <p className="case-result-message">{result.message}</p>
+      {result.domCollection && <details>
+        <summary>DOM Collection · {result.domCollection.rows.length} records</summary>
+        <ul>{result.domCollection.rows.map((row, index) => <li key={index}>
+          {Object.entries(row).map(([key, value]) => <div key={key}><b>{key}</b> {value ?? "—"}</div>)}
+        </li>)}</ul>
+      </details>}
       {result.collection && <details>
         <summary>Kết quả Collector · {result.collection.status}</summary>
         <p>{result.collection.permalink}</p>
