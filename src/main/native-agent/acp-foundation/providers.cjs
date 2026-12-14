@@ -1,0 +1,340 @@
+'use strict';
+
+// Adapted from SEO-OPS Desktop Agent at 7fd7f6cd136ecc18005d93a120ce025127a33531.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { AcpProxyConnection } = require('./acp/acp-proxy.cjs');
+const {
+  resolveAgyBinary, readVersion, agyAcpArgs,
+  resolveCodexBinary, resolveCodexAcpEntry,
+  resolveOpencodeBinary, opencodeAcpArgs,
+} = require('./runtime/process-manager.cjs');
+const { prepareAgyEnvironment } = require('./runtime/agy-environment.cjs');
+const { filteredEnv } = require('./runtime/env.cjs');
+const { STATUS, securityGate } = require('./provider-status.cjs');
+
+const CLIENT_INFO = { name: 'rpa-creator-v3', title: 'RPA Creator V3', version: '0.2.0' };
+
+/** Official Codex ACP ChatGPT auth method id (`api-key` / gateway are never selected). */
+const CODEX_CHATGPT_AUTH = 'chat-gpt';
+
+/** Official OpenCode ACP auth method id (optional — free models work without login). */
+const OPENCODE_LOGIN_AUTH = 'opencode-login';
+
+/** Local diagnostics: capabilities, tool-call titles and permission decisions. Never prompts, answers or keys. */
+function traceTo(runtimeDir) {
+  return (entry) => {
+    try {
+      fs.mkdirSync(runtimeDir, { recursive: true });
+      fs.appendFileSync(path.join(runtimeDir, 'acp-trace.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+    } catch { /* diagnostics only */ }
+  };
+}
+
+function openCodeEnvironment(sourceEnv = process.env) {
+  const envOut = { ...filteredEnv(sourceEnv) };
+  for (const k of [
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY', 'GROQ_API_KEY',
+    'MISTRAL_API_KEY', 'XAI_API_KEY', 'DEEPSEEK_API_KEY', 'TOGETHER_API_KEY',
+    'OPENCODE_API_KEY',
+  ]) delete envOut[k];
+  return envOut;
+}
+
+/** Finds an executable on PATH without running it (used only to report "installed" for planned providers). */
+function onPath(names, env = process.env, platform = process.platform) {
+  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  const exts = platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of dirs) {
+    for (const name of names) {
+      for (const ext of exts) {
+        const candidate = path.join(dir, name + ext);
+        try { if (fs.statSync(candidate).isFile()) return candidate; } catch { /* next */ }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Antigravity security record. Live decoy tests 2026-12-04/05 (Windows 10 19045, agy 1.5.24): agy read files
+ * outside the workspace and a workspace .env without session/request_permission, with the dedicated environment,
+ * allowNonWorkspaceAccess=false and permissions.ask read_file(*) all in force (B-18, D-31, D-32). No platform has
+ * passed the decoy test, so the adapter is kept but cannot be started.
+ */
+const AGY_SECURITY = Object.freeze({
+  verifiedPlatforms: [],
+  findings: {
+    'win32-10': 'SECURITY_BLOCKED: trên Windows 10, agy 1.5.24 đọc file ngoài workspace và .env mà không xin quyền (B-18, D-32); không có sandbox hệ điều hành.',
+    default: 'SECURITY_BLOCKED: chưa đạt kiểm thử decoy đọc file trên nền tảng này.',
+  },
+  // Known limitations the user may accept for personal testing (B-17, B-18). Not a release approval.
+  findingIds: {
+    'win32-10': 'agy-1.5.24-win32-10-B17-B18',
+    default: 'agy-unverified-filesystem',
+  },
+});
+
+/**
+ * Codex ACP adapter — filesystem isolation not decoy-verified yet. Owner may opt in for personal ChatGPT
+ * subscription testing (same pattern as Antigravity). Not a customer-release approval.
+ */
+const CODEX_SECURITY = Object.freeze({
+  verifiedPlatforms: [],
+  findings: {
+    default: 'SECURITY_BLOCKED: Codex ACP chưa qua kiểm thử decoy đọc file trên nền tảng này; chỉ bật cho thử nghiệm cá nhân với tài khoản ChatGPT của bạn.',
+  },
+  findingIds: {
+    default: 'codex-acp-unverified-filesystem',
+  },
+});
+
+/**
+ * OpenCode ACP — filesystem isolation not decoy-verified yet. Owner may opt in for personal
+ * free-model / OpenCode-login testing. Not a customer-release approval.
+ */
+const OPENCODE_SECURITY = Object.freeze({
+  verifiedPlatforms: [],
+  findings: {
+    default: 'SECURITY_BLOCKED: OpenCode ACP chưa qua kiểm thử decoy đọc file trên nền tảng này; chỉ bật cho thử nghiệm cá nhân (ưu tiên model miễn phí).',
+  },
+  findingIds: {
+    default: 'opencode-acp-unverified-filesystem',
+  },
+});
+
+/** Shown in Settings when free OpenCode models may retain or train on prompts. */
+const OPENCODE_FREE_DATA_WARNING =
+  'Một số model miễn phí OpenCode có thể lưu hoặc dùng dữ liệu để cải thiện dịch vụ (tùy model). Không gửi secret/workspace ngoài phạm vi Creator.';
+
+/**
+ * Provider registry. Every entry reports a real availability status; only usable statuses can run.
+ * - kind `acp`: native runtime over ACP (@agentclientprotocol/sdk), user's own subscription.
+ * - kind `planned`: registered for discovery only, blocked until policy and security conditions are met.
+ */
+function buildProviders({ settings, runtimeDir, devMock = false, platform = process.platform, release, env = process.env }) {
+  const providers = [];
+  const assertRuntimeGate = (record) => {
+    const gate = securityGate(record, platform, release);
+    if (gate) throw new Error(gate.status.toUpperCase());
+  };
+
+
+  providers.push({
+    id: 'google-antigravity',
+    kind: 'acp',
+    label: 'Google Antigravity (agy acp)',
+    billing: 'Tài khoản Google của bạn, đăng nhập trong agy (Free/Pro/Ultra). Không dùng API trả phí.',
+    async detect() {
+      const binary = resolveAgyBinary(settings().agyPath);
+      if (!binary) return { available: false, reason: 'agy_not_installed' };
+      return { available: true, binary, version: await readVersion(binary) };
+    },
+    async availability() {
+      const d = await this.detect();
+      if (!d.available) return { status: STATUS.NOT_INSTALLED, reason: 'Chưa cài Antigravity CLI (agy).' };
+      const gate = securityGate(AGY_SECURITY, platform, release);
+      if (gate) return { ...gate, version: d.version };
+      return { status: STATUS.INSTALLED, version: d.version };
+    },
+    connect(detected, policy) {
+      assertRuntimeGate(AGY_SECURITY);
+      const s = settings();
+      const environment = prepareAgyEnvironment(runtimeDir);
+      const cwd = path.join(runtimeDir, 'agy-home');
+      fs.mkdirSync(cwd, { recursive: true });
+      return new AcpProxyConnection({
+        clientInfo: CLIENT_INFO,
+        policy,
+        trace: traceTo(runtimeDir),
+        runtime: {
+          command: detected.binary,
+          args: agyAcpArgs({ sandbox: s.sandbox, logFile: path.join(runtimeDir, 'agy-acp.log'), environment }),
+          cwd,
+          env: filteredEnv(),
+        },
+      });
+    },
+  });
+
+  // Planned: Claude still needs Anthropic Commercial ToS (B-03).
+  providers.push(planned('anthropic-claude-code', 'Claude Code (planned)', ['claude'],
+    'POLICY_BLOCKED: cần chủ sản phẩm chấp nhận Commercial ToS của Anthropic và có câu trả lời cho các câu hỏi chính sách (B-03); sau đó phải qua kiểm thử decoy bảo mật.', env, platform));
+
+  // OpenAI Codex — Owner-approved personal ChatGPT path (2026-12-10). ACP adapter + ChatGPT login only.
+  // Model/thinking reuse settings.providerModels['openai-codex'] via ACP configOptions (no hardcoded catalog).
+  providers.push({
+    id: 'openai-codex',
+    kind: 'acp',
+    label: 'OpenAI Codex (ChatGPT)',
+    billing: 'Tài khoản ChatGPT cá nhân (subscription quota). Đăng nhập chính thức qua Codex — không dùng OpenAI API Key, không paid fallback.',
+    preferredAuthMethodId: CODEX_CHATGPT_AUTH,
+    preferInteractiveAuth: true,
+    terminalAuth(detected) {
+      const envOut = { ...filteredEnv(env) };
+      delete envOut.CODEX_API_KEY;
+      delete envOut.OPENAI_API_KEY;
+      if (detected.codex) {
+        return { command: detected.codex, args: ['login'], displayCommand: 'codex', env: envOut };
+      }
+      return {
+        command: process.execPath,
+        args: [detected.adapter, 'login', '--client-name=rpa-creator-v3', '--client-title=RPA-Creator-V3', `--client-version=${CLIENT_INFO.version}`],
+        displayCommand: 'codex-acp',
+        env: { ...envOut, ELECTRON_RUN_AS_NODE: '1' },
+      };
+    },
+    async detect() {
+      const adapter = resolveCodexAcpEntry();
+      if (!adapter) return { available: false, reason: 'codex_acp_missing' };
+      const s = settings();
+      const codex = resolveCodexBinary(s.codexPath, { env, platform });
+      const version = codex ? await readVersion(codex) : `codex-acp@${readPkgVersion('@agentclientprotocol/codex-acp') || 'bundled'}`;
+      return { available: true, adapter, codex, version };
+    },
+    async availability() {
+      const d = await this.detect();
+      if (!d.available) {
+        return { status: STATUS.NOT_INSTALLED, reason: 'Thiếu @agentclientprotocol/codex-acp (cài dependency Desktop).' };
+      }
+      const gate = securityGate(CODEX_SECURITY, platform, release);
+      if (gate) return { ...gate, version: d.version, installed: true };
+      return { status: STATUS.INSTALLED, version: d.version, installed: true };
+    },
+    connect(detected, policy) {
+      assertRuntimeGate(CODEX_SECURITY);
+      const cwd = path.join(runtimeDir, 'codex-home');
+      const logs = path.join(runtimeDir, 'codex-logs');
+      fs.mkdirSync(cwd, { recursive: true });
+      fs.mkdirSync(logs, { recursive: true });
+      const envOut = {
+        ...filteredEnv(),
+        ELECTRON_RUN_AS_NODE: '1',
+        // Read-only agent mode for Creator Authoring MCP (shell/write still denied by Desktop permission policy).
+        INITIAL_AGENT_MODE: 'read-only',
+        APP_SERVER_LOGS: logs,
+      };
+      // Prefer Owner's installed Codex CLI when present; otherwise the adapter uses its bundled Codex.
+      if (detected.codex) envOut.CODEX_PATH = detected.codex;
+      // Never enable API-key / gateway auth paths.
+      delete envOut.CODEX_API_KEY;
+      delete envOut.OPENAI_API_KEY;
+      delete envOut.DEFAULT_AUTH_REQUEST;
+      return new AcpProxyConnection({
+        clientInfo: CLIENT_INFO,
+        policy,
+        trace: traceTo(runtimeDir),
+        runtime: {
+          command: process.execPath,
+          args: [detected.adapter],
+          cwd,
+          env: envOut,
+        },
+      });
+    },
+  });
+
+  // OpenCode ACP — Owner free-model path (2026-12-10). CLI `opencode acp`; auth optional for free catalog.
+  providers.push({
+    id: 'opencode',
+    kind: 'acp',
+    label: 'OpenCode (ACP)',
+    billing: 'Ưu tiên model miễn phí OpenCode (không API key). Đăng nhập OpenCode chỉ khi cần model/provider khác — không tự fallback trả phí.',
+    preferredAuthMethodId: OPENCODE_LOGIN_AUTH,
+    authOptional: true,
+    freeOnlyDefault: true,
+    freeDataWarning: OPENCODE_FREE_DATA_WARNING,
+    terminalAuth(detected) {
+      return { command: detected.binary, args: ['auth', 'login'], displayCommand: 'opencode', env: openCodeEnvironment(env) };
+    },
+    async detect() {
+      const s = settings();
+      const binary = resolveOpencodeBinary(s.opencodePath, { env, platform });
+      if (!binary) return { available: false, reason: 'opencode_not_installed' };
+      return { available: true, binary, version: await readVersion(binary) };
+    },
+    async availability() {
+      const d = await this.detect();
+      if (!d.available) {
+        return { status: STATUS.NOT_INSTALLED, reason: 'Chưa cài OpenCode CLI (opencode). Cài @opencode/cli hoặc binary chính thức.' };
+      }
+      const gate = securityGate(OPENCODE_SECURITY, platform, release);
+      if (gate) return { ...gate, version: d.version, installed: true };
+      return { status: STATUS.INSTALLED, version: d.version, installed: true };
+    },
+    connect(detected, policy) {
+      assertRuntimeGate(OPENCODE_SECURITY);
+      const cwd = path.join(runtimeDir, 'opencode-home');
+      fs.mkdirSync(cwd, { recursive: true });
+      // Never hand OpenCode another provider's paid credentials from the parent process.
+      const envOut = openCodeEnvironment(env);
+      return new AcpProxyConnection({
+        clientInfo: CLIENT_INFO,
+        policy,
+        trace: traceTo(runtimeDir),
+        runtime: {
+          command: detected.binary,
+          args: opencodeAcpArgs(),
+          cwd,
+          env: envOut,
+        },
+      });
+    },
+  });
+
+  if (devMock) {
+    providers.push({
+      id: 'mock-acp',
+      kind: 'acp',
+      label: 'Mock ACP (dev — không phải AI thật)',
+      billing: 'Không có (giả lập).',
+      preferredAuthMethodId: 'oauth-personal',
+      async detect() { return { available: true, binary: process.execPath, version: 'mock' }; },
+      async availability() { return { status: STATUS.AVAILABLE, version: 'mock' }; },
+      connect(_detected, policy) {
+        return new AcpProxyConnection({
+          clientInfo: CLIENT_INFO,
+          policy,
+          promptTimeoutMs: 120000,
+          runtime: {
+            command: process.execPath,
+            args: [path.join(__dirname, 'mock-acp-agent.cjs')],
+            cwd: runtimeDir,
+            env: { SystemRoot: process.env.SystemRoot, Path: process.env.Path || process.env.PATH,
+              TEMP: process.env.TEMP, TMP: process.env.TMP, ELECTRON_RUN_AS_NODE: '1' },
+          },
+        });
+      },
+    });
+  }
+  return providers;
+}
+
+function planned(id, label, binaries, reason, env, platform) {
+  return {
+    id,
+    kind: 'planned',
+    label,
+    billing: 'Gói đăng ký của người dùng (khi được phép). Không dùng API trả phí.',
+    async availability() {
+      const binary = onPath(binaries, env, platform);
+      return { status: STATUS.POLICY_BLOCKED, reason, installed: !!binary };
+    },
+  };
+}
+
+function readPkgVersion(name) {
+  try {
+    // providers.js lives in src/main → repo root is ../..
+    return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'node_modules', ...name.split('/'), 'package.json'), 'utf8')).version;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = {
+  buildProviders, CLIENT_INFO, AGY_SECURITY, CODEX_SECURITY, OPENCODE_SECURITY,
+  CODEX_CHATGPT_AUTH, OPENCODE_LOGIN_AUTH, OPENCODE_FREE_DATA_WARNING, onPath,
+};

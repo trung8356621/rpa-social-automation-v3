@@ -1,0 +1,149 @@
+'use strict';
+/*
+ * Mock ACP v1 agent for tests and the dev-only "Mock ACP" provider. NOT an AI: it replays a scripted turn.
+ * Env: MOCK_REQUIRE_AUTH=1 → session/new fails with -32000; MOCK_NO_HTTP=1 → mcpCapabilities.http=false; MOCK_SILENT=1 → never answers.
+ */
+const readline = require('node:readline');
+
+const sessions = new Map();
+let authenticated = false;
+let nextReq = 1000;
+const pendingClient = new Map();
+
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+function update(sessionId, u) { send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: u } }); }
+function askClient(method, params) {
+  const id = nextReq++;
+  send({ jsonrpc: '2.0', id, method, params });
+  return new Promise((resolve) => pendingClient.set(id, resolve));
+}
+const { authorThreads } = require('./mock-threads.cjs');
+
+/** Discovered options only — mirrors Google ACP (model) and Codex (model + thought_level). */
+function defaultConfigOptions() {
+  return [
+    {
+      id: 'model', name: 'Model', category: 'model', type: 'select',
+      currentValue: 'mock-model-high',
+      options: [
+        { value: 'mock-model-low', name: 'Mock Model (Low)' },
+        { value: 'mock-model-high', name: 'Mock Model (High)' },
+        { value: 'mock-model-max', name: 'Mock Model (Max)' },
+      ],
+    },
+    {
+      id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select',
+      currentValue: 'medium',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ];
+}
+
+async function onRequest(msg) {
+  const { id, method, params } = msg;
+  const reply = (result) => send({ jsonrpc: '2.0', id, result });
+  const fail = (code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
+  switch (method) {
+    case 'initialize':
+      return reply({
+        protocolVersion: 1,
+        agentInfo: { name: 'mock-acp-agent', version: '0.0.1' },
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: process.env.MOCK_NO_HTTP !== '1', sse: false },
+          sessionCapabilities: { resume: {}, close: {} },
+        },
+        authMethods: [
+          { id: 'oauth-personal', name: 'Mock authentication' },
+          { id: 'chat-gpt', name: 'ChatGPT' },
+          { id: 'api-key', name: 'API Key' },
+        ],
+      });
+    case 'authenticate': {
+      const methodId = params && params.methodId;
+      if (methodId === 'api-key' || methodId === 'gateway') return fail(-32602, 'API key auth disabled in mock');
+      if (methodId !== 'oauth-personal' && methodId !== 'chat-gpt') return fail(-32602, `Unknown auth method ${methodId}`);
+      authenticated = true;
+      return reply({});
+    }
+    case 'session/new': {
+      if (!authenticated) return fail(-32000, 'Authentication required');
+      const sessionId = `mock-${Math.random().toString(36).slice(2, 10)}`;
+      const configOptions = defaultConfigOptions();
+      sessions.set(sessionId, { turns: [], mcpServers: params.mcpServers, cwd: params.cwd, cancelled: false, configOptions });
+      return reply({ sessionId, configOptions });
+    }
+    case 'session/resume': {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(-32002, 'Resource not found');
+      return reply({ configOptions: s.configOptions || defaultConfigOptions() });
+    }
+    case 'session/set_config_option': {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(-32002, 'Resource not found');
+      const opts = (s.configOptions || defaultConfigOptions()).map((o) => ({ ...o, options: o.options.map((v) => ({ ...v })) }));
+      const hit = opts.find((o) => o.id === params.configId);
+      if (!hit) return fail(-32602, `Unknown configId ${params.configId}`);
+      const value = params.type === 'boolean' ? params.value : String(params.value);
+      if (hit.type === 'select' && !hit.options.some((v) => v.value === value)) return fail(-32602, `Invalid value ${value}`);
+      hit.currentValue = value;
+      s.configOptions = opts;
+      update(params.sessionId, { sessionUpdate: 'config_option_update', configOptions: opts });
+      return reply({ configOptions: opts });
+    }
+    case 'session/load': {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(-32002, 'Resource not found');
+      for (const t of s.turns) update(params.sessionId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: t } });
+      return reply({});
+    }
+    case 'session/prompt': {
+      if (process.env.MOCK_CRASH_ON_PROMPT === '1') process.exit(17);
+      if (process.env.MOCK_HANG_PROMPT === '1') return new Promise(() => {});
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(-32002, 'Resource not found');
+      s.cancelled = false;
+      const text = (params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (process.env.MOCK_HANG_ON_TEXT && text.includes(process.env.MOCK_HANG_ON_TEXT)) return new Promise(() => {});
+      s.turns.push(text);
+      try {
+        const permission = await askClient('session/request_permission', {
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: 'deny-shell', title: 'Shell', kind: 'execute', status: 'pending' },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+        });
+        if (permission?.outcome?.optionId !== 'deny') throw Error('SHELL_PERMISSION_WAS_NOT_DENIED');
+        update(params.sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'mock-private-sentinel' } });
+        const result = await authorThreads(s.mcpServers[0], () => s.cancelled, s.turns.length);
+        update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: result } });
+        return reply({ stopReason: s.cancelled ? 'cancelled' : 'end_turn' });
+      } catch (error) {
+        return fail(-32603, String(error.message));
+      }
+    }
+    default:
+      return fail(-32601, `Method not found: ${method}`);
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (process.env.MOCK_SILENT === '1') return; // never answers: client-side timeout test
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method && msg.id !== undefined) { onRequest(msg); return; }
+  if (msg.method === 'session/cancel') {
+    const s = sessions.get(msg.params.sessionId);
+    if (s) s.cancelled = true;
+    return;
+  }
+  if (msg.id !== undefined && pendingClient.has(msg.id)) {
+    pendingClient.get(msg.id)(msg.result);
+    pendingClient.delete(msg.id);
+  }
+});
+rl.on('close', () => process.exit(0));

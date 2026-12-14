@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { Command, Result, ExecutionStart, BrowserSessionsState, State } from "../shared/contracts.js";
+import type { AgentRequest, AgentSnapshot } from "../shared/native-agent.js";
+contextBridge.exposeInMainWorld("creatorAgent", {
+  request: (request: AgentRequest): Promise<AgentSnapshot> => ipcRenderer.invoke("creator:native-agent", request),
+  subscribe: (callback: (snapshot: AgentSnapshot) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: AgentSnapshot) => callback(snapshot);
+    ipcRenderer.on("creator:native-agent-state", handler);
+    return () => ipcRenderer.removeListener("creator:native-agent-state", handler);
+  },
+});
 contextBridge.exposeInMainWorld("creator", {
   onRecording: (callback: (message: unknown) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, message: unknown) => callback(message);

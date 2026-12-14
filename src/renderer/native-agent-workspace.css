@@ -1,0 +1,31 @@
+.native-agent-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+  overflow: auto;
+  padding: 0 6px 12px 0;
+}
+.native-agent-sidebar h2 { font-size: 1rem; margin: 4px 0; }
+.native-agent-sidebar p { margin: 4px 0; overflow-wrap: anywhere; }
+.native-agent-settings {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+.native-agent-settings label { display: grid; gap: 4px; max-width: 100%; }
+.native-agent-settings select { max-width: 100%; }
+.native-agent-controls, .native-agent-prompt { display: flex; align-items: center; gap: 8px; }
+.native-agent-prompt textarea { min-height: 42px; flex: 1; resize: vertical; }
+.native-agent-chat { flex: 0 0 auto; max-height: 110px; overflow: auto; white-space: pre-wrap; }
+.native-agent-confirmation { padding: 8px; border: 1px solid currentColor; border-radius: 6px; }
+.native-agent-confirmation p { white-space: pre-wrap; }
+.native-agent-confirmation button + button { margin-left: 8px; }
+.native-agent-activity ol { margin: 4px 0; padding-left: 20px; }
+.native-agent-activity li { margin: 6px 0; overflow-wrap: anywhere; }
+.native-agent-metrics { font-size: .82em; }

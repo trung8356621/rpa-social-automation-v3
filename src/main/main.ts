@@ -1,3 +1,7 @@
+import { NativeAgentService } from "./native-agent/service.js";
+import type { AgentRequest } from "../shared/native-agent.js";
+import { CreatorEmbeddedBrowserMcpHost } from "./qa/embedded-browser-mcp/host.js";
+import type { CreatorAuthoringAdapter } from "./qa/embedded-browser-mcp/authoring.js";
 import type { Result } from "../shared/contracts.js";
 import { collectKnownPost, resolveKnownPostTarget } from "./known-post-collector.js";
 import { runBundle } from "./runner-package.js";
@@ -145,6 +149,7 @@ const e23Harness = process.argv.some(
     a.startsWith("--e23-"),
 );
 const qaProfileName = parseQaProfileArg(process.argv);
+const nativeAgentMock = !!qaProfileName && process.argv.includes("--native-agent-mock") && !app.isPackaged;
 const phase =
   process.argv.find((a) => a.startsWith("--phase="))?.split("=")[1] || "first";
 // All mutable POC data stays inside new/.local; no access to old/.
@@ -426,7 +431,7 @@ async function boot() {
   let switchingSession = false;
   let sessionError: string | undefined;
   const fixture = await startFixture(
-    selfTest
+    nativeAgentMock ? 0 : selfTest
       ? phase === "address"
         ? 47837
         : phase === "upload"
@@ -538,6 +543,56 @@ async function boot() {
   let qaBridgeStartup: ReturnType<typeof startCreatorEmbeddedBrowserMcp> | undefined;
   let lastAuthoringExecution: unknown[] = [];
   let qaBridgeTransition = false;
+  const authoringAdapter: CreatorAuthoringAdapter = {
+    state: () => state(),
+    evidenceDir: () => path.join(dataPath, "qa-embedded-browser-mcp", "evidence"),
+    lastExecution: () => lastAuthoringExecution,
+    browserKey: () => JSON.stringify([activeSessionId, browser.view.webContents.id, browser.view.webContents.getURL()]),
+    assertWritable: (local = false) => {
+      isIdle();
+      assertNoCropOverlay("Creator Authoring");
+      if (closing || uiPlayAllRunId || draft.get(local ? "localAuthoringClean" : "authoringClean")?.value !== true)
+        throw new Error("OWNER_DRAFT_OPEN: save or discard unsaved edits in Creator.");
+    },
+    confirm: async (message, detail) => (await dialog.showMessageBox(window, {
+      type: "question", title: "Creator Authoring MCP", message, detail,
+      buttons: ["Cancel", "Apply"], defaultId: 0, cancelId: 0,
+    })).response === 1,
+    registryEndpoint: () => store.setting("seoOpsBaseUrl") || "",
+    runCase: (id, guard) => runTestCase(id, guard),
+    command: async (command) => {
+      const result = await handleCreatorCommand({
+        sender: window.webContents, senderFrame: window.webContents.mainFrame,
+      }, command);
+      if (["newFlow", "newLocalFlow", "openFlow", "saveLocalSite", "saveLocalAction", "configureDomCollection", "restoreLocalRuntime", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
+        publishDraft("state", state());
+        publishDraft("authoringRevision", revision);
+      }
+      if (command.type === "test") {
+        window.webContents.send("creator:shortcut-result", result);
+        lastAuthoringExecution = (Array.isArray(result) ? result : []).map((item) => {
+          const row = item as Record<string, unknown>;
+          return {
+            id: row.id, ok: row.ok, status: row.status, action: row.action, message: row.message,
+            stepId: row.stepId, version: row.version, clickSent: row.clickSent, match: row.match, resolution: row.resolution,
+          };
+        });
+      }
+      return result;
+    },
+  };
+  const nativeAgent = new NativeAgentService({
+    dir: path.join(dataPath, "native-agent"),
+    mockEnabled: nativeAgentMock,
+    adapter: authoringAdapter,
+    host: (security, evidenceDir) => new CreatorEmbeddedBrowserMcpHost(browser, security,
+      () => browserSessions.get(activeSessionId).partition, () => activeSessionId, qaTabApi, evidenceDir),
+    emit: (snapshot) => {
+      if (!window.webContents.isDestroyed()) window.webContents.send("creator:native-agent-state", snapshot);
+    },
+    readModel: () => store.setting("nativeAgentMockModel") || "",
+    writeModel: (model) => store.setSetting("nativeAgentMockModel", model),
+  });
   async function enableQaBridge(runtimeOptIn: boolean) {
     qaBridgeStartup = startCreatorEmbeddedBrowserMcp({
       browser,
@@ -546,45 +601,7 @@ async function boot() {
       tabApi: qaTabApi,
       runtimeDir: path.join(dataPath, "qa-embedded-browser-mcp"),
       runtimeOptIn,
-      authoring: {
-        state: () => state(),
-        host: () => qaBrowserMcp?.host,
-        evidenceDir: () => path.join(dataPath, "qa-embedded-browser-mcp", "evidence"),
-        lastExecution: () => lastAuthoringExecution,
-        browserKey: () => JSON.stringify([activeSessionId, browser.view.webContents.id, browser.view.webContents.getURL()]),
-        assertWritable: (local = false) => {
-          isIdle();
-          assertNoCropOverlay("Creator Authoring");
-          if (closing || uiPlayAllRunId || draft.get(local ? "localAuthoringClean" : "authoringClean")?.value !== true)
-            throw new Error("OWNER_DRAFT_OPEN: save or discard unsaved edits in Creator.");
-        },
-        confirm: async (message, detail) => (await dialog.showMessageBox(window, {
-          type: "question", title: "Creator Authoring MCP", message, detail,
-          buttons: ["Cancel", "Apply"], defaultId: 0, cancelId: 0,
-        })).response === 1,
-        registryEndpoint: () => store.setting("seoOpsBaseUrl") || "",
-        runCase: (id, guard) => runTestCase(id, guard),
-        command: async (command) => {
-          const result = await handleCreatorCommand({
-            sender: window.webContents, senderFrame: window.webContents.mainFrame,
-          }, command);
-          if (["newFlow", "newLocalFlow", "openFlow", "saveLocalSite", "saveLocalAction", "configureDomCollection", "restoreLocalRuntime", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
-            publishDraft("state", state());
-            publishDraft("authoringRevision", revision);
-          }
-          if (command.type === "test") {
-            window.webContents.send("creator:shortcut-result", result);
-            lastAuthoringExecution = (Array.isArray(result) ? result : []).map((item) => {
-              const row = item as Record<string, unknown>;
-              return {
-                id: row.id, ok: row.ok, status: row.status, action: row.action, message: row.message,
-                stepId: row.stepId, version: row.version, clickSent: row.clickSent, match: row.match, resolution: row.resolution,
-              };
-            });
-          }
-          return result;
-        },
-      },
+      authoring: { ...authoringAdapter, host: () => qaBrowserMcp?.host },
     });
     try {
       qaBrowserMcp = await qaBridgeStartup;
@@ -1962,8 +1979,9 @@ async function boot() {
       case "appPage":
         isIdle();
         if (uiPlayAllRunId) throw new Error("Đợi Play All kết thúc trước khi chuyển màn hình.");
-        if (event.sender !== window.webContents || !["site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
+        if (event.sender !== window.webContents || !["agent-workspace", "site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "creator", "browser-sessions", "test-lab", "visual-match-lab", "settings", "test-case", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(command.page))
           throw new Error("Invalid app page");
+        if (command.page !== "agent-workspace") nativeAgent.stop();
         overlays.setPage(command.page);
         if (command.page !== "creator") armedTest = undefined;
         if (command.page !== "collectors") scrollCapture.cancelAll();
@@ -4344,6 +4362,11 @@ async function boot() {
         throw new Error("Command không hỗ trợ.");
     }
   }
+  ipcMain.handle("creator:native-agent", (event, request: AgentRequest) => {
+    if (!trusted(event) || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+      throw new Error("Invalid Agent Workspace IPC sender.");
+    return nativeAgent.request(request);
+  });
   ipcMain.handle("creator:command", async (event, command: Command) => {
     if (!trusted(event)) throw new Error("IPC sender không hợp lệ.");
     return handleCreatorCommand(event, command);
@@ -4420,6 +4443,7 @@ async function boot() {
       return;
     }
     closing = true;
+    nativeAgent.stop();
     for (const name of [...uiLayers.keys()]) closeUiLayer(name);
     try {
       postDetailScanLock.dispose();

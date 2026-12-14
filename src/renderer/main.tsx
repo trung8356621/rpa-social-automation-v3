@@ -1,3 +1,4 @@
+import { NativeAgentWorkspace } from "./native-agent-workspace";
 import { AdminStudioPage, type StudioEditorHandle } from "./admin-studio";
 import { installBrowserRecording } from "./browser-recording";
 import { suggestBelowLabelOffset } from "../shared/click-anchor";
@@ -57,6 +58,7 @@ import type {
   MainPage,
   TestCase,
   AppPage,
+  Flow,
   Capture,
   Command,
   CreatorApi,
@@ -210,7 +212,7 @@ function ScenarioTestCaseCard({
 
 function Creator() {
   useEffect(() => shell ? installBrowserRecording() : undefined, []);
-  const [mainPage, setMainPage] = useState<MainPage>("site-knowledge");
+  const [mainPage, setMainPage] = useState<MainPage>("agent-workspace");
   const studioEditors = useRef(new Map<string, StudioEditorHandle>());
   const [, setStudioRevision] = useState(0);
   const reportStudio = useCallback((id: string, handle: StudioEditorHandle) => {
@@ -272,7 +274,7 @@ function Creator() {
   }, [publishSeoOpsSession]);
   const [scriptSyncRows, setScriptSyncRows] = useState<ScriptSyncRow[]>([]);
   const [focusVariableId, setFocusVariableId] = useState<string>();
-  const appPage = state?.appPage ?? "site-knowledge";
+  const appPage = state?.appPage ?? "agent-workspace";
   const authGate = !isLocalAuthoringPage(appPage)
     ? resolveSeoOpsAuthGate(seoOpsSession, appPage)
     : { validating: false, locked: false, redirectPage: undefined };
@@ -280,11 +282,11 @@ function Creator() {
   const [researchSiteKey, setResearchSiteKey] = useState("");
   const [libraryFlowId, setLibraryFlowId] = useState("");
   const [openingResearch, setOpeningResearch] = useState(false);
-  const primaryPage = ["site-knowledge", "site-research", "script-library", "script-authoring", "creator"].includes(appPage);
+  const primaryPage = ["agent-workspace", "site-knowledge", "site-research", "script-library", "script-authoring", "creator"].includes(appPage);
   const creatorVisible = !seoOpsGateActive && appPage === "creator";
   const activeCaseTab = tabs.find(t => t.id === activeTabId && t.kind === "test-case");
   useEffect(() => {
-    if (["site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(appPage)) setMainPage(appPage as MainPage);
+    if (["agent-workspace", "site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(appPage)) setMainPage(appPage as MainPage);
   }, [appPage]);
   const [tagRefreshStatus, setTagRefreshStatus] = useState("");
   const [tagRefreshing, setTagRefreshing] = useState(false);
@@ -1089,7 +1091,7 @@ function Creator() {
     const target: AppPage = shell && !seoOpsAuthenticatedRef.current && !isLocalAuthoringPage(page) ? "settings" : page;
     const next = await invoke<State>({ type: "appPage", page: target });
     setState(next);
-    if (["site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(target)) setMainPage(target as MainPage);
+    if (["agent-workspace", "site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "browser-sessions", "test-lab", "visual-match-lab", "settings", "variations", "widget-registry", "workflows", "builds-releases", "collectors", "collector-test-lab", "feed-item-collector", "post-detail-collector", "collector-script-workspace"].includes(target)) setMainPage(target as MainPage);
     setPageError("");
     window.scrollTo({ left: 0, top: 0 });
   }
@@ -1104,7 +1106,7 @@ function Creator() {
       ? { ...tab, sessionId: state?.activeBrowserSessionId, url: browserUrl.current || undefined } : tab));
   }
   function isLocalAuthoringPage(page: AppPage): boolean {
-    return ["site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "creator", "browser-sessions", "test-lab", "test-case", "settings"].includes(page);
+    return ["agent-workspace", "site-knowledge", "site-research", "script-library", "script-authoring", "scenarios", "creator", "browser-sessions", "test-lab", "test-case", "settings"].includes(page);
   }
   function navigateApp(page: AppPage) {
     if (shell && !isLocalAuthoringPage(page) && !canAccessAppPage(seoOpsSession, page)) return;
@@ -1113,7 +1115,7 @@ function Creator() {
     captureActiveTab();
     void task(() => changeAppPage(page));
   }
-  function openResearch(site: NonNullable<State["localCatalog"]>["sites"][number], flow?: Flow) {
+  function openResearch(site: NonNullable<State["localCatalog"]>["sites"][number], flow?: Flow, agent = false) {
     if (navigationLocked || !state || workspaceLock.current) return;
     requestNavigation(async () => {
       captureActiveTab();
@@ -1127,7 +1129,7 @@ function Creator() {
         }
         if (site.browserSessionId && site.browserSessionId !== state.activeBrowserSessionId)
           setState(await invoke<State>({ type: "switchBrowserSession", id: site.browserSessionId }));
-        await changeAppPage(flow ? "script-authoring" : "site-research");
+        await changeAppPage(agent ? "agent-workspace" : flow ? "script-authoring" : "site-research");
         setState(await invoke<State>({ type: "navigate", url: flow?.startUrl || site.url }));
       } catch (error) { setPageError(String(error)); }
       finally { workspaceLock.current = false; setOpeningResearch(false); }
@@ -1742,6 +1744,7 @@ function Creator() {
     const snapshot = window.creator.readDraft("state", state).value as State | undefined;
     if (!snapshot?.flow) return;
     setState(snapshot);
+    if (snapshot.appPage === "agent-workspace") return;
     resetStepDraft();
     const flowId = snapshot.flow.id;
     const current = tabsRef.current.find(tab => tab.id === activeTabId);
@@ -1895,6 +1898,9 @@ function Creator() {
         onState={setState}
         navigate={navigateApp}
         sessionControl={<SessionSelector state={state} locked={navigationLocked || stepPlayback[activeStepId]?.status === "running"} select={selectSession} />} />}
+      {shell && !seoOpsGateActive && appPage === "agent-workspace" && state && <NativeAgentWorkspace
+        state={state} invoke={invoke} onState={setState} opening={openingResearch} activeSite={researchSiteKey}
+        openSite={site => openResearch(site, undefined, true)} />}
       {shell && !seoOpsGateActive && appPage === "site-knowledge" && state && <SiteManagement state={state}
         activeSite={researchSiteKey} selectSite={setResearchSiteKey} invoke={invoke} locked={navigationLocked}
         onState={setState} openScript={openLibraryScript} research={site => openResearch(site)} />}

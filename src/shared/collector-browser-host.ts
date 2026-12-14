@@ -17,7 +17,7 @@ export function isCollectorBrowserHostPage(page: AppPage): boolean {
 }
 
 export function isResearchBrowserPage(page: AppPage): boolean {
-  return page === "site-research" || page === "script-authoring";
+  return page === "agent-workspace" || page === "site-research" || page === "script-authoring";
 }
 
 export function shouldShowBrowserForPage(opts: {

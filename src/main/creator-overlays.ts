@@ -19,7 +19,7 @@ export class CreatorOverlays {
   private expanded = { editor: false, debug: true };
   private executionDepth = 0;
   private visible = true;
-  page: AppPage = "site-knowledge";
+  page: AppPage = "agent-workspace";
   researchHost: Rect | null = null;
   sidebarCollapsed: boolean;
   scroll = { left: 0, top: 0 };

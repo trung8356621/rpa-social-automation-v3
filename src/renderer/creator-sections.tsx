@@ -15,7 +15,8 @@ export function CreatorSections({ page, navigate, locked }: { page: AppPage; nav
     ? "script-library" : page;
   return <nav className="creator-sections" aria-label="Creator sections">
     <strong>RPA Creator V3</strong>
-    <button disabled={locked} aria-current={section === "site-knowledge" ? "page" : undefined} onClick={() => navigate("site-knowledge")}>Site Management</button>
+    <button disabled={locked} aria-current={page === "agent-workspace" ? "page" : undefined} onClick={() => navigate("agent-workspace")}>Agent Workspace</button>
+    <button disabled={locked} aria-current={page !== "agent-workspace" && section === "site-knowledge" ? "page" : undefined} onClick={() => navigate("site-knowledge")}>Site Management</button>
     <button disabled={locked} aria-current={section === "site-research" ? "page" : undefined} onClick={() => navigate("site-research")}>Site Research</button>
     <button disabled={locked} aria-current={section === "script-library" ? "page" : undefined} onClick={() => navigate("script-library")}>Script Creator</button>
     <button className="creator-advanced-link" disabled={locked} aria-current={page === "settings" ? "page" : undefined} onClick={() => navigate("settings")}>Advanced</button>
